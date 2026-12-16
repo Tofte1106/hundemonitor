@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.json">
+  <title>Hundemonitor</title>
+  <style>
+    body { font: 17px/1.4 -apple-system, system-ui, sans-serif; margin: 0 auto; padding: 16px; max-width: 720px; }
+    button, input, select { font: inherit; }
+    button { padding: 12px 18px; border-radius: 10px; border: 1px solid #888; background: #f2f2f2; margin: 4px 0; }
+    button.stor { display: block; width: 100%; font-size: 20px; padding: 18px; }
+    input[type=email], input[type=password] { display: block; width: 100%; box-sizing: border-box; padding: 10px; margin: 6px 0 12px; }
+    video { width: 100%; background: #000; border-radius: 10px; }
+    label { display: block; margin: 10px 0; }
+    input[type=range], meter { width: 100%; }
+    #status { padding: 8px 12px; background: #fff7d6; border-radius: 8px; min-height: 1.4em; }
+    #status:empty { display: none; }
+    #klip { list-style: none; padding: 0; }
+    #klip li { margin: 14px 0; }
+  </style>
+</head>
+<body>
+  <h1>Hundemonitor</h1>
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <section id="login" hidden>
+    <form id="login-form">
+      <label>E-mail <input id="email" type="email" autocomplete="username" required></label>
+      <label>Adgangskode <input id="kode" type="password" autocomplete="current-password" required></label>
+      <button class="stor" type="submit">Log ind</button>
+    </form>
+  </section>
+
+  <section id="valg" hidden>
+    <label>Kamera på iPad'en
+      <select id="kamera">
+        <option value="user">Forsidekamera (samme side som skærmen)</option>
+        <option value="environment">Bagsidekamera</option>
+      </select>
+    </label>
+    <button class="stor" id="start-station">🐶 Start hundestation (iPad)</button>
+    <button class="stor" id="start-se">👀 Se med (iPhone)</button>
+    <button id="log-ud">Log ud</button>
+  </section>
+
+  <section id="station" hidden>
+    <video id="station-video" autoplay playsinline muted></video>
+    <label>Lyd lige nu <meter id="lydmaaler" min="0" max="1"></meter></label>
+    <label>Lydgrænse for gø (lavere = mere følsom)
+      <input id="lyd-graense" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
+    <label>Grænse for bevægelse (lavere = mere følsom)
+      <input id="bev-graense" type="range" min="0.01" max="0.3" step="0.01" value="0.05"></label>
+    <p>Lad Safari stå åben med denne side, og lad iPad'en stå tændt.</p>
+  </section>
+
+  <section id="se" hidden>
+    <video id="live" autoplay playsinline muted></video>
+    <button id="lyd">🔊 Slå lyd til</button>
+    <button id="beskeder" hidden>🔔 Slå beskeder til på denne telefon</button>
+    <p id="beskeder-tip" hidden>For at få beskeder: tryk på Del-knappen i Safari, vælg "Føj til hjemmeskærm", og åbn siden derfra.</p>
+    <h2>Klip fra det seneste døgn <button id="opdater">Opdater</button></h2>
+    <ul id="klip"></ul>
+  </section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

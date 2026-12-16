@@ -1,0 +1,239 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { SUPABASE_URL, SUPABASE_KEY, VAPID_PUBLIC, ICE_SERVERS } from './config.js';
+import { lydNiveau, erGoe, bevaegelse, maaSendeBesked, erGammel, klipNavn, laesKlipNavn } from './logik.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = (id) => document.getElementById(id);
+const vis = (id) => document.querySelectorAll('section').forEach((s) => (s.hidden = s.id !== id));
+const status = (tekst) => ($('status').textContent = tekst);
+const tidspunkt = (d) => d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
+
+navigator.serviceWorker?.register('sw.js');
+
+// ---------- Login ----------
+$('login-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const { error } = await sb.auth.signInWithPassword({ email: $('email').value, password: $('kode').value });
+  if (error) return status('Login fejlede: ' + error.message);
+  status('');
+  vis('valg');
+};
+$('log-ud').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+const { data: { session } } = await sb.auth.getSession();
+vis(session ? 'valg' : 'login');
+
+// ---------- Forbindelse mellem iPad og telefon (privat realtime-kanal) ----------
+async function aabnKanal(naarBesked) {
+  await sb.realtime.setAuth();
+  const ch = sb.channel('hund', { config: { private: true } });
+  ch.on('broadcast', { event: 'signal' }, ({ payload }) => naarBesked(payload));
+  await new Promise((ok, fejl) => ch.subscribe((s, err) => {
+    if (s === 'SUBSCRIBED') ok();
+    else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
+  }));
+  return (payload) => ch.send({ type: 'broadcast', event: 'signal', payload });
+}
+
+// shortcut: venter på alle netværksveje før svaret sendes (1–3 sek. ekstra), i stedet for at sende dem løbende.
+async function faerdigBeskrivelse(pc) {
+  if (pc.iceGatheringState !== 'complete') {
+    await new Promise((ok) => {
+      pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && ok());
+      setTimeout(ok, 3000);
+    });
+  }
+  return { type: pc.localDescription.type, sdp: pc.localDescription.sdp };
+}
+
+// ---------- Hundestation (iPad) ----------
+let stream;
+let igangType = null;
+let sidstBesked = 0;
+
+$('start-station').onclick = async () => {
+  const lydCtx = new AudioContext(); // skal oprettes direkte i trykket, ellers blokerer Safari lyden
+  vis('station');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: $('kamera').value, width: 1280, height: 720 },
+      audio: true,
+    });
+  } catch (e) {
+    return status('Fik ikke adgang til kamera og mikrofon: ' + e.message);
+  }
+  $('station-video').srcObject = stream;
+  await holdSkaermTaendt();
+  startDetektion(lydCtx);
+
+  const forbindelser = new Map();
+  try {
+    const send = await aabnKanal(async (m) => {
+      if (m.type === 'hej') {
+        forbindelser.get(m.fra)?.close();
+        const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        forbindelser.set(m.fra, pc);
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+        await pc.setLocalDescription(await pc.createOffer());
+        send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
+      } else if (m.type === 'svar') {
+        await forbindelser.get(m.fra)?.setRemoteDescription(m.sdp);
+      }
+    });
+    send({ type: 'klar' });
+    status('Overvåger. Klip og beskeder er slået til.');
+  } catch (e) {
+    status('Overvåger, men live virker ikke: ' + e.message);
+  }
+};
+
+async function holdSkaermTaendt() {
+  try {
+    await navigator.wakeLock.request('screen');
+  } catch {
+    status('Kunne ikke holde skærmen tændt. Sæt Autolås til "Aldrig" i iPad\'ens indstillinger.');
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (stream && document.visibilityState === 'visible') holdSkaermTaendt();
+});
+
+function startDetektion(lydCtx) {
+  lydCtx.resume();
+  const analyser = lydCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  lydCtx.createMediaStreamSource(stream).connect(analyser);
+  const lydData = new Uint8Array(analyser.fftSize);
+  let lydVindue = [];
+
+  setInterval(() => {
+    analyser.getByteTimeDomainData(lydData);
+    const niveau = lydNiveau(lydData);
+    $('lydmaaler').value = niveau;
+    lydVindue = [...lydVindue, niveau].slice(-10); // det seneste sekund
+    if (erGoe(lydVindue, Number($('lyd-graense').value))) {
+      lydVindue = [];
+      haendelse('goe');
+    }
+  }, 100);
+
+  const lerred = document.createElement('canvas');
+  lerred.width = 64;
+  lerred.height = 48;
+  const tegn = lerred.getContext('2d', { willReadFrequently: true });
+  let forrige = null;
+  setInterval(() => {
+    tegn.drawImage($('station-video'), 0, 0, 64, 48);
+    const billede = tegn.getImageData(0, 0, 64, 48).data;
+    if (bevaegelse(forrige, billede, Number($('bev-graense').value))) haendelse('bevaegelse');
+    forrige = billede;
+  }, 500);
+}
+
+async function haendelse(type) {
+  if (type === 'goe' && maaSendeBesked(sidstBesked, Date.now())) {
+    sidstBesked = Date.now();
+    sb.functions.invoke('send-besked', { body: { tid: tidspunkt(new Date()) } }).then(({ error }) => {
+      if (error) status('Besked kunne ikke sendes: ' + error.message);
+    });
+  }
+  if (igangType) {
+    if (type === 'goe') igangType = 'goe'; // gø vinder over bevægelse i klippets navn
+    return;
+  }
+  igangType = type;
+  const start = new Date();
+  const mime = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm';
+  const optager = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 800_000 });
+  const dele = [];
+  optager.ondataavailable = (e) => dele.push(e.data);
+  optager.onstop = async () => {
+    const navn = klipNavn(start, igangType, mime === 'video/mp4' ? 'mp4' : 'webm');
+    igangType = null;
+    const { error } = await sb.storage.from('klip').upload(navn, new Blob(dele, { type: mime }), { contentType: mime });
+    status(error ? 'Klip kunne ikke gemmes: ' + error.message : `Overvåger. Sidste klip gemt kl. ${tidspunkt(start)}.`);
+    sletGamleKlip();
+  };
+  optager.start();
+  setTimeout(() => optager.stop(), 15_000);
+}
+
+async function sletGamleKlip() {
+  const { data } = await sb.storage.from('klip').list('', { limit: 1000 });
+  const gamle = (data ?? [])
+    .filter((f) => { const k = laesKlipNavn(f.name); return k && erGammel(k.tid, Date.now()); })
+    .map((f) => f.name);
+  if (gamle.length) await sb.storage.from('klip').remove(gamle);
+}
+
+// ---------- Se med (iPhone) ----------
+$('start-se').onclick = async () => {
+  vis('se');
+  const kanBeskeder = 'serviceWorker' in navigator && 'PushManager' in window;
+  $('beskeder').hidden = !kanBeskeder;
+  $('beskeder-tip').hidden = kanBeskeder;
+  visKlip();
+
+  const mig = crypto.randomUUID();
+  let pc;
+  try {
+    const send = await aabnKanal(async (m) => {
+      if (m.type === 'klar') send({ type: 'hej', fra: mig });
+      if (m.type !== 'tilbud' || m.til !== mig) return;
+      pc?.close();
+      pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      pc.ontrack = (e) => ($('live').srcObject = e.streams[0]);
+      pc.onconnectionstatechange = () => {
+        const tekst = {
+          connected: 'Live.',
+          disconnected: 'Forbindelsen er afbrudt. Prøver igen …',
+          failed: 'Live kunne ikke forbinde. Se "Hvis live ikke virker" i vejledningen.',
+        }[pc.connectionState];
+        if (tekst) status(tekst);
+      };
+      await pc.setRemoteDescription(m.sdp);
+      await pc.setLocalDescription(await pc.createAnswer());
+      send({ type: 'svar', fra: mig, sdp: await faerdigBeskrivelse(pc) });
+    });
+    send({ type: 'hej', fra: mig });
+    status('Venter på hundestationen … (er den startet på iPad\'en?)');
+  } catch (e) {
+    status('Kunne ikke forbinde: ' + e.message);
+  }
+};
+
+$('lyd').onclick = () => {
+  $('live').muted = !$('live').muted;
+  $('live').play();
+  $('lyd').textContent = $('live').muted ? '🔊 Slå lyd til' : '🔇 Slå lyd fra';
+};
+$('opdater').onclick = () => visKlip();
+
+async function visKlip() {
+  const liste = $('klip');
+  const { data, error } = await sb.storage.from('klip').list('', { limit: 1000, sortBy: { column: 'name', order: 'desc' } });
+  if (error) return (liste.textContent = 'Kunne ikke hente klip: ' + error.message);
+  const klip = (data ?? [])
+    .map((f) => ({ navn: f.name, ...laesKlipNavn(f.name) }))
+    .filter((k) => k.tid && !erGammel(k.tid, Date.now()));
+  if (!klip.length) return (liste.textContent = 'Ingen klip det seneste døgn.');
+  const { data: links, error: linkFejl } = await sb.storage.from('klip').createSignedUrls(klip.map((k) => k.navn), 3600);
+  if (linkFejl) return (liste.textContent = 'Kunne ikke hente klip: ' + linkFejl.message);
+  liste.replaceChildren(...klip.map((k, i) => {
+    const li = document.createElement('li');
+    const d = new Date(k.tid);
+    li.textContent = `${d.toLocaleDateString('da-DK', { weekday: 'short' })} kl. ${tidspunkt(d)} – ${k.type === 'goe' ? 'gø' : 'bevægelse'}`;
+    const video = document.createElement('video');
+    Object.assign(video, { controls: true, preload: 'none', playsInline: true, src: links[i].signedUrl });
+    li.append(video);
+    return li;
+  }));
+}
+
+$('beskeder').onclick = async () => {
+  if ((await Notification.requestPermission()) !== 'granted') return status('Beskeder blev ikke tilladt.');
+  const reg = await navigator.serviceWorker.ready;
+  const noegle = Uint8Array.from(atob(VAPID_PUBLIC.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const abonnement = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: noegle });
+  const { error } = await sb.from('push_abonnementer').upsert({ endpoint: abonnement.endpoint, abonnement: abonnement.toJSON() });
+  status(error ? 'Kunne ikke gemme beskeder: ' + error.message : 'Beskeder er slået til på denne telefon.');
+};
