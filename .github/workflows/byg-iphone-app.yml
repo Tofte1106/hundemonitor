@@ -3,7 +3,7 @@ on: workflow_dispatch
 
 jobs:
   byg:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: iphone-app
