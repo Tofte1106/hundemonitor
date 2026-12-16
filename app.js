@@ -137,9 +137,14 @@ function startDetektion(lydCtx) {
     $('lyd-tip').hidden = lydCtx.state === 'running';
     analyser.getByteTimeDomainData(lydData);
     const niveau = lydNiveau(lydData);
-    $('lydmaaler').value = niveau;
     lydVindue = [...lydVindue, niveau].slice(-10); // det seneste sekund
-    if (erGoe(lydVindue, Number($('lyd-graense').value))) {
+    // Måleren bruger samme skala som skyderen (0–0,5) og viser det højeste i det seneste sekund, så den er til at aflæse.
+    const graense = Number($('lyd-graense').value);
+    const top = Math.max(...lydVindue);
+    $('lydbar').style.width = `${Math.min(100, (top / 0.5) * 100)}%`;
+    $('lydbar').style.background = top > graense ? '#d33' : '#3a3';
+    $('lyd-streg').style.left = `${(graense / 0.5) * 100}%`;
+    if (erGoe(lydVindue, graense)) {
       lydVindue = [];
       haendelse('goe');
     }

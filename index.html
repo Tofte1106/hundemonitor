@@ -14,7 +14,10 @@
     input[type=email], input[type=password] { display: block; width: 100%; box-sizing: border-box; padding: 10px; margin: 6px 0 12px; }
     video { width: 100%; background: #000; border-radius: 10px; }
     label { display: block; margin: 10px 0; }
-    input[type=range], meter { width: 100%; }
+    input[type=range] { width: 100%; }
+    .maaler { position: relative; height: 28px; background: #ddd; border-radius: 6px; overflow: hidden; }
+    #lydbar { height: 100%; width: 0; background: #3a3; transition: width 0.1s; }
+    #lyd-streg { position: absolute; top: 0; bottom: 0; width: 3px; background: #c00; }
     #status, #live-status { padding: 8px 12px; background: #fff7d6; border-radius: 8px; min-height: 1.4em; }
     #live-status { background: #e3f0ff; }
     #status:empty, #live-status:empty { display: none; }
@@ -49,7 +52,8 @@
 
   <section id="station" hidden>
     <video id="station-video" autoplay playsinline muted></video>
-    <label>Lyd lige nu <meter id="lydmaaler" min="0" max="1"></meter></label>
+    <p>Lyd lige nu (den røde streg er grænsen for gø)</p>
+    <div class="maaler" aria-hidden="true"><div id="lydbar"></div><div id="lyd-streg"></div></div>
     <p id="lyd-tip" hidden>Lydmåleren er sat på pause af iPad'en. Tryk et sted på skærmen for at starte den.</p>
     <label>Lydgrænse for gø (lavere = mere følsom)
       <input id="lyd-graense" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
@@ -70,6 +74,6 @@
     <button id="skift-rolle">Tilbage til start</button>
   </section>
 
-  <script type="module" src="app.js?v=3"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>
