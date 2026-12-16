@@ -50,6 +50,7 @@
   <section id="station" hidden>
     <video id="station-video" autoplay playsinline muted></video>
     <label>Lyd lige nu <meter id="lydmaaler" min="0" max="1"></meter></label>
+    <p id="lyd-tip" hidden>Lydmåleren er sat på pause af iPad'en. Tryk et sted på skærmen for at starte den.</p>
     <label>Lydgrænse for gø (lavere = mere følsom)
       <input id="lyd-graense" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
     <label>Grænse for bevægelse (lavere = mere følsom)
@@ -60,12 +61,15 @@
   <section id="se" hidden>
     <video id="live" autoplay playsinline muted></video>
     <button id="lyd">🔊 Slå lyd til</button>
+    <button id="genindlaes">↻ Genindlæs</button>
     <button id="beskeder" hidden>🔔 Slå beskeder til på denne telefon</button>
+    <button id="test-besked" hidden>Send testbesked</button>
     <p id="beskeder-tip" hidden>For at få beskeder: tryk på Del-knappen i Safari, vælg "Føj til hjemmeskærm", og åbn siden derfra.</p>
     <h2>Klip fra det seneste døgn <button id="opdater">Opdater</button></h2>
     <ul id="klip"></ul>
+    <button id="skift-rolle">Tilbage til start</button>
   </section>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=3"></script>
 </body>
 </html>

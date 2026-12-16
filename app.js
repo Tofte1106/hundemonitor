@@ -63,7 +63,8 @@ let igangType = null;
 let sidstBesked = 0;
 
 $('start-station').onclick = async () => {
-  const lydCtx = new AudioContext(); // skal oprettes direkte i trykket, ellers blokerer Safari lyden
+  const lydCtx = new AudioContext(); // skal oprettes og startes direkte i trykket, ellers blokerer Safari lyden
+  lydCtx.resume();
   vis('station');
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -85,7 +86,10 @@ $('start-station').onclick = async () => {
         forbindelser.get(m.fra)?.close();
         const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
         forbindelser.set(m.fra, pc);
-        pc.onconnectionstatechange = () => liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
+        pc.onconnectionstatechange = () => {
+          liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
+          if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); forbindelser.delete(m.fra); }
+        };
         stream.getTracks().forEach((t) => pc.addTrack(t, stream));
         await pc.setLocalDescription(await pc.createOffer());
         send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
@@ -113,14 +117,24 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function startDetektion(lydCtx) {
-  lydCtx.resume();
+  // iOS kan sætte lyden på pause, når mikrofonen starter; prøv igen ved ændring og ved tryk på skærmen.
+  const vaek = () => { if (lydCtx.state !== 'running') lydCtx.resume(); };
+  vaek();
+  lydCtx.onstatechange = vaek;
+  document.addEventListener('touchend', vaek);
+
   const analyser = lydCtx.createAnalyser();
   analyser.fftSize = 2048;
   lydCtx.createMediaStreamSource(stream).connect(analyser);
+  // Safari måler kun lyd, der løber hele vejen til højttaleren, så den sendes videre med lydstyrke 0.
+  const stille = lydCtx.createGain();
+  stille.gain.value = 0;
+  analyser.connect(stille).connect(lydCtx.destination);
   const lydData = new Uint8Array(analyser.fftSize);
   let lydVindue = [];
 
   setInterval(() => {
+    $('lyd-tip').hidden = lydCtx.state === 'running';
     analyser.getByteTimeDomainData(lydData);
     const niveau = lydNiveau(lydData);
     $('lydmaaler').value = niveau;
@@ -144,12 +158,24 @@ function startDetektion(lydCtx) {
   }, 500);
 }
 
+// Sender "Hunden gør" til telefonerne og returnerer en læsbar tekst om, hvordan det gik.
+async function sendBesked() {
+  const { data, error } = await sb.functions.invoke('send-besked', { body: { tid: tidspunkt(new Date()) } });
+  if (error) return 'fejlede: ' + ((await error.context?.text?.().catch(() => '')) || error.message);
+  if (data.fejl) return 'fejlede: ' + data.fejl;
+  return data.telefoner ? `sendt til ${data.sendt} af ${data.telefoner} telefoner` : 'ingen telefoner har slået beskeder til';
+}
+
+// iPad'ens gule linje samler sidste klip og sidste besked, så det ene ikke overskriver det andet.
+let klipTekst = '';
+let beskedTekst = '';
+const stationStatus = () => status(['Overvåger.', klipTekst, beskedTekst].filter(Boolean).join(' '));
+
 async function haendelse(type) {
   if (type === 'goe' && maaSendeBesked(sidstBesked, Date.now())) {
     sidstBesked = Date.now();
-    sb.functions.invoke('send-besked', { body: { tid: tidspunkt(new Date()) } }).then(({ error }) => {
-      if (error) status('Besked kunne ikke sendes: ' + error.message);
-    });
+    const tid = tidspunkt(new Date());
+    sendBesked().then((resultat) => { beskedTekst = `Besked kl. ${tid}: ${resultat}.`; stationStatus(); });
   }
   if (igangType) {
     if (type === 'goe') igangType = 'goe'; // gø vinder over bevægelse i klippets navn
@@ -165,7 +191,8 @@ async function haendelse(type) {
     const navn = klipNavn(start, igangType, mime === 'video/mp4' ? 'mp4' : 'webm');
     igangType = null;
     const { error } = await sb.storage.from('klip').upload(navn, new Blob(dele, { type: mime }), { contentType: mime });
-    status(error ? 'Klip kunne ikke gemmes: ' + error.message : `Overvåger. Sidste klip gemt kl. ${tidspunkt(start)}.`);
+    klipTekst = error ? 'Klip kunne ikke gemmes: ' + error.message : `Sidste klip kl. ${tidspunkt(start)}.`;
+    stationStatus();
     sletGamleKlip();
   };
   optager.start();
@@ -181,37 +208,58 @@ async function sletGamleKlip() {
 }
 
 // ---------- Se med (iPhone) ----------
+let genforbind = null;
+
 $('start-se').onclick = async () => {
+  localStorage.setItem('rolle', 'se'); // næste gang åbner telefonen direkte i "Se med"
   vis('se');
   const kanBeskeder = 'serviceWorker' in navigator && 'PushManager' in window;
   $('beskeder').hidden = !kanBeskeder;
   $('beskeder-tip').hidden = kanBeskeder;
+  if (kanBeskeder) opdaterBeskedKnap();
   visKlip();
 
   const mig = crypto.randomUUID();
-  let pc;
+  let pc = null;
   try {
     const send = await aabnKanal(async (m) => {
       if (m.type === 'klar') send({ type: 'hej', fra: mig });
       if (m.type !== 'tilbud' || m.til !== mig) return;
       liveStatus('Live: fandt hundestationen, forbinder …');
       pc?.close();
-      pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-      pc.ontrack = (e) => ($('live').srcObject = e.streams[0]);
-      pc.onconnectionstatechange = () => liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
-      await pc.setRemoteDescription(m.sdp);
-      await pc.setLocalDescription(await pc.createAnswer());
-      send({ type: 'svar', fra: mig, sdp: await faerdigBeskrivelse(pc) });
+      const ny = (pc = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
+      ny.ontrack = (e) => ($('live').srcObject = e.streams[0]);
+      ny.onconnectionstatechange = () => {
+        liveStatus(LIVE_TEKST[ny.connectionState] ?? '');
+        if (ny.connectionState === 'failed' && pc === ny) pc = null; // så spørger vi igen om lidt
+      };
+      await ny.setRemoteDescription(m.sdp);
+      await ny.setLocalDescription(await ny.createAnswer());
+      send({ type: 'svar', fra: mig, sdp: await faerdigBeskrivelse(ny) });
     });
     // Spørg igen hvert 10. sekund, indtil hundestationen svarer, hvis en besked er gået tabt.
     const spoerg = () => { if (!pc) send({ type: 'hej', fra: mig }); };
     spoerg();
     setInterval(spoerg, 10_000);
+    // Når appen åbnes igen fra baggrunden, startes live forfra, hvis forbindelsen er død.
+    genforbind = () => {
+      if (pc?.connectionState === 'connected') return;
+      pc?.close();
+      pc = null;
+      liveStatus('Live: forbinder igen …');
+      spoerg();
+    };
     liveStatus('Live: venter på hundestationen … (er den startet på iPad\'en?)');
   } catch (e) {
     liveStatus('Live: kunne ikke forbinde: ' + (e?.message ?? e));
   }
 };
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { genforbind?.(); if (genforbind) visKlip(); }
+});
+$('genindlaes').onclick = () => location.reload();
+$('skift-rolle').onclick = () => { localStorage.removeItem('rolle'); location.reload(); };
 
 $('lyd').onclick = () => {
   $('live').muted = !$('live').muted;
@@ -241,11 +289,40 @@ async function visKlip() {
   }));
 }
 
+// Knappen viser, om denne telefon allerede får beskeder, og slår dem til eller fra.
+async function opdaterBeskedKnap() {
+  const abonnement = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+  $('beskeder').textContent = abonnement ? '🔕 Slå beskeder fra på denne telefon' : '🔔 Slå beskeder til på denne telefon';
+  $('test-besked').hidden = !abonnement;
+  return abonnement;
+}
+
 $('beskeder').onclick = async () => {
-  if ((await Notification.requestPermission()) !== 'granted') return status('Beskeder blev ikke tilladt.');
   const reg = await navigator.serviceWorker.ready;
+  const eksisterende = await reg.pushManager.getSubscription();
+  if (eksisterende) {
+    await sb.from('push_abonnementer').delete().eq('endpoint', eksisterende.endpoint);
+    await eksisterende.unsubscribe();
+    status('Beskeder er slået fra på denne telefon.');
+    return opdaterBeskedKnap();
+  }
+  if ((await Notification.requestPermission()) !== 'granted') return status('Beskeder blev ikke tilladt.');
   const noegle = Uint8Array.from(atob(VAPID_PUBLIC.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const abonnement = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: noegle });
   const { error } = await sb.from('push_abonnementer').upsert({ endpoint: abonnement.endpoint, abonnement: abonnement.toJSON() });
-  status(error ? 'Kunne ikke gemme beskeder: ' + error.message : 'Beskeder er slået til på denne telefon.');
+  if (error) {
+    await abonnement.unsubscribe(); // så knappen ikke påstår, at beskeder virker
+    status('Kunne ikke gemme beskeder: ' + error.message);
+  } else {
+    status('Beskeder er slået til på denne telefon. Tryk "Send testbesked" for at prøve.');
+  }
+  opdaterBeskedKnap();
 };
+
+$('test-besked').onclick = async () => {
+  status('Sender testbesked …');
+  status('Testbesked ' + (await sendBesked()) + '.');
+};
+
+// Telefonen husker "Se med" og åbner direkte i live.
+if (session && localStorage.getItem('rolle') === 'se') $('start-se').click();
