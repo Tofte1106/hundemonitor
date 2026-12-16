@@ -1,0 +1,27 @@
+# Holder Supabase vågen, så projektet ikke går i dvale, når I ikke bruger det i et stykke tid.
+name: Hold Supabase vågen
+on:
+  schedule:
+    - cron: '0 6 */3 * *'   # kl. 6 (UTC) hver 3. dag
+  workflow_dispatch:         # kan også startes med en knap under Actions
+permissions:
+  contents: write
+jobs:
+  vaagn:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Spørg Supabase "er du der?"
+        run: |
+          URL=$(grep -oP "SUPABASE_URL = '\K[^']+" config.js)
+          KEY=$(grep -oP "SUPABASE_KEY = '\K[^']+" config.js)
+          curl -fsS "$URL/rest/v1/push_abonnementer?select=endpoint&limit=1" -H "apikey: $KEY"
+      # GitHub stopper skemaopgaver efter 60 dage uden ændringer, så der skrives en lille logfil.
+      - name: Skriv tidsstempel
+        run: |
+          date -u > sidst-vaagnet.txt
+          git config user.name "vaagn-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sidst-vaagnet.txt
+          git commit -m "Hold Supabase vågen"
+          git push
