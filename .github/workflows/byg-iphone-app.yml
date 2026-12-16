@@ -1,0 +1,25 @@
+name: Byg iPhone-app
+on: workflow_dispatch
+
+jobs:
+  byg:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: iphone-app
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Indsæt sidens adresse
+        run: sed -i '' "s#ADRESSE_HER#https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/#" Sources/App.swift
+      - run: xcodegen
+      # Usigneret: AltStore på din pc signerer appen med dit gratis Apple-id, når den installeres.
+      - run: xcodebuild -project Hundemonitor.xcodeproj -target Hundemonitor -configuration Release -sdk iphoneos SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" build
+      - run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/Hundemonitor.app Payload/
+          zip -r Hundemonitor.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hundemonitor-app
+          path: iphone-app/Hundemonitor.ipa
