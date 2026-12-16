@@ -6,6 +6,15 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 const vis = (id) => document.querySelectorAll('section').forEach((s) => (s.hidden = s.id !== id));
 const status = (tekst) => ($('status').textContent = tekst);
+const liveStatus = (tekst) => ($('live-status').textContent = tekst);
+const LIVE_TEKST = {
+  new: 'Live: starter …',
+  connecting: 'Live: forbinder …',
+  connected: 'Live: forbundet.',
+  disconnected: 'Live: forbindelsen er afbrudt. Prøver igen …',
+  failed: 'Live: kunne ikke forbinde. Se "Hvis live ikke virker" i vejledningen.',
+  closed: 'Live: lukket.',
+};
 const tidspunkt = (d) => d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
 
 navigator.serviceWorker?.register('sw.js');
@@ -31,7 +40,10 @@ async function aabnKanal(naarBesked) {
     if (s === 'SUBSCRIBED') ok();
     else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
   }));
-  return (payload) => ch.send({ type: 'broadcast', event: 'signal', payload });
+  return async (payload) => {
+    const svar = await ch.send({ type: 'broadcast', event: 'signal', payload });
+    if (svar !== 'ok') liveStatus(`Live: kunne ikke sende signal (${svar}).`);
+  };
 }
 
 // shortcut: venter på alle netværksveje før svaret sendes (1–3 sek. ekstra), i stedet for at sende dem løbende.
@@ -69,9 +81,11 @@ $('start-station').onclick = async () => {
   try {
     const send = await aabnKanal(async (m) => {
       if (m.type === 'hej') {
+        liveStatus('Live: en telefon kobler på …');
         forbindelser.get(m.fra)?.close();
         const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
         forbindelser.set(m.fra, pc);
+        pc.onconnectionstatechange = () => liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
         stream.getTracks().forEach((t) => pc.addTrack(t, stream));
         await pc.setLocalDescription(await pc.createOffer());
         send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
@@ -81,8 +95,9 @@ $('start-station').onclick = async () => {
     });
     send({ type: 'klar' });
     status('Overvåger. Klip og beskeder er slået til.');
+    liveStatus('Live: klar. Venter på en telefon.');
   } catch (e) {
-    status('Overvåger, men live virker ikke: ' + e.message);
+    liveStatus('Live virker ikke: ' + (e?.message ?? e));
   }
 };
 
@@ -179,25 +194,22 @@ $('start-se').onclick = async () => {
     const send = await aabnKanal(async (m) => {
       if (m.type === 'klar') send({ type: 'hej', fra: mig });
       if (m.type !== 'tilbud' || m.til !== mig) return;
+      liveStatus('Live: fandt hundestationen, forbinder …');
       pc?.close();
       pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       pc.ontrack = (e) => ($('live').srcObject = e.streams[0]);
-      pc.onconnectionstatechange = () => {
-        const tekst = {
-          connected: 'Live.',
-          disconnected: 'Forbindelsen er afbrudt. Prøver igen …',
-          failed: 'Live kunne ikke forbinde. Se "Hvis live ikke virker" i vejledningen.',
-        }[pc.connectionState];
-        if (tekst) status(tekst);
-      };
+      pc.onconnectionstatechange = () => liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
       await pc.setRemoteDescription(m.sdp);
       await pc.setLocalDescription(await pc.createAnswer());
       send({ type: 'svar', fra: mig, sdp: await faerdigBeskrivelse(pc) });
     });
-    send({ type: 'hej', fra: mig });
-    status('Venter på hundestationen … (er den startet på iPad\'en?)');
+    // Spørg igen hvert 10. sekund, indtil hundestationen svarer, hvis en besked er gået tabt.
+    const spoerg = () => { if (!pc) send({ type: 'hej', fra: mig }); };
+    spoerg();
+    setInterval(spoerg, 10_000);
+    liveStatus('Live: venter på hundestationen … (er den startet på iPad\'en?)');
   } catch (e) {
-    status('Kunne ikke forbinde: ' + e.message);
+    liveStatus('Live: kunne ikke forbinde: ' + (e?.message ?? e));
   }
 };
 

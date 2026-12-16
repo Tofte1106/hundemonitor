@@ -15,8 +15,9 @@
     video { width: 100%; background: #000; border-radius: 10px; }
     label { display: block; margin: 10px 0; }
     input[type=range], meter { width: 100%; }
-    #status { padding: 8px 12px; background: #fff7d6; border-radius: 8px; min-height: 1.4em; }
-    #status:empty { display: none; }
+    #status, #live-status { padding: 8px 12px; background: #fff7d6; border-radius: 8px; min-height: 1.4em; }
+    #live-status { background: #e3f0ff; }
+    #status:empty, #live-status:empty { display: none; }
     #klip { list-style: none; padding: 0; }
     #klip li { margin: 14px 0; }
   </style>
@@ -24,6 +25,7 @@
 <body>
   <h1>Hundemonitor</h1>
   <p id="status" role="status" aria-live="polite"></p>
+  <p id="live-status" class="status" role="status" aria-live="polite"></p>
 
   <section id="login" hidden>
     <form id="login-form">
