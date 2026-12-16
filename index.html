@@ -41,8 +41,8 @@
   <section id="valg" hidden>
     <label>Kamera på iPad'en
       <select id="kamera">
+        <option value="environment" selected>Bagsidekamera</option>
         <option value="user">Forsidekamera (samme side som skærmen)</option>
-        <option value="environment">Bagsidekamera</option>
       </select>
     </label>
     <button class="stor" id="start-station">🐶 Start hundestation (iPad)</button>
@@ -60,12 +60,14 @@
     <label>Grænse for bevægelse (lavere = mere følsom)
       <input id="bev-graense" type="range" min="0.01" max="0.3" step="0.01" value="0.05"></label>
     <p>Lad Safari stå åben med denne side, og lad iPad'en stå tændt.</p>
+    <button id="genindlaes-station">↻ Genindlæs</button>
   </section>
 
   <section id="se" hidden>
     <video id="live" autoplay playsinline muted></video>
     <button id="lyd">🔊 Slå lyd til</button>
     <button id="genindlaes">↻ Genindlæs</button>
+    <button id="pip" hidden>⧉ Se i lille vindue (mens du bruger andre apps)</button>
     <button id="beskeder" hidden>🔔 Slå beskeder til på denne telefon</button>
     <button id="test-besked" hidden>Send testbesked</button>
     <p id="beskeder-tip" hidden>For at få beskeder: tryk på Del-knappen i Safari, vælg "Føj til hjemmeskærm", og åbn siden derfra.</p>
@@ -74,6 +76,6 @@
     <button id="skift-rolle">Tilbage til start</button>
   </section>
 
-  <script type="module" src="app.js?v=4"></script>
+  <script type="module" src="app.js?v=5"></script>
 </body>
 </html>

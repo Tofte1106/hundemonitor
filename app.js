@@ -261,9 +261,24 @@ $('start-se').onclick = async () => {
 };
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { genforbind?.(); if (genforbind) visKlip(); }
+  if (document.visibilityState !== 'visible' || !genforbind) return;
+  $('live').play().catch(() => {}); // iOS sætter videoen på pause i baggrunden og starter den ikke selv igen
+  genforbind();
+  visKlip();
 });
 $('genindlaes').onclick = () => location.reload();
+$('genindlaes-station').onclick = () => location.reload();
+
+// iOS fryser websider kort efter, man forlader dem. En video i lille vindue (billede-i-billede) holder siden og live i gang.
+const live = $('live');
+$('pip').hidden = !(live.requestPictureInPicture || live.webkitSetPresentationMode);
+$('pip').onclick = async () => {
+  try {
+    await (live.requestPictureInPicture ? live.requestPictureInPicture() : live.webkitSetPresentationMode('picture-in-picture'));
+  } catch (e) {
+    status('Lille vindue virker ikke her: ' + e.message);
+  }
+};
 $('skift-rolle').onclick = () => { localStorage.removeItem('rolle'); location.reload(); };
 
 $('lyd').onclick = () => {
