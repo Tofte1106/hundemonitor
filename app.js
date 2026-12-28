@@ -220,7 +220,7 @@ let sporLinjer = [];
 let sporTil = 0;
 const sporStart = Date.now();
 function spor(tekst) {
-  sporTil = Date.now() + 60_000;
+  sporTil = Date.now() + 300_000;
   sporLinjer.push(`${Math.round((Date.now() - sporStart) / 100) / 10} ${tekst}`);
 }
 function startSpor() {
@@ -241,11 +241,11 @@ function startSpor() {
     const lys = Math.round(d.reduce((a, v, i) => (i % 4 < 3 ? a + v : a), 0) / 192);
     const til = sporTil;
     const spores = live.srcObject?.getVideoTracks()[0];
-    spor(`lys=${lys} billeder=${live.getVideoPlaybackQuality?.().totalVideoFrames} pause=${live.paused} klar=${live.readyState} spor=${spores?.readyState}/${spores?.muted} kanal=${sb.realtime.isConnected?.()} ${document.visibilityState} ${live.webkitPresentationMode ?? ''}`);
+    spor(`lys=${lys} billeder=${live.getVideoPlaybackQuality?.().totalVideoFrames} pause=${live.paused} klar=${live.readyState} spor=${spores?.readyState}/${spores?.muted} kanal=${sb.realtime.isConnected?.()} ${document.visibilityState} ${live.webkitPresentationMode ?? ''} lydløs=${live.muted} vågen=${!holdVaagen.paused}`);
     sporTil = til;
     const sendes = sporLinjer.slice(-15);
     sporLinjer = [];
-    await fetch(`${SUPABASE_URL}/rest/v1/spor?v8=${encodeURIComponent(sendes.join(';'))}`, { headers: { apikey: SUPABASE_KEY } })
+    await fetch(`${SUPABASE_URL}/rest/v1/spor?v9=${encodeURIComponent(sendes.join(';'))}`, { headers: { apikey: SUPABASE_KEY } })
       .catch(() => { sporLinjer = [...sendes, ...sporLinjer].slice(-15); });
   }, 5000);
 }
@@ -319,7 +319,10 @@ $('start-se').onclick = async () => {
     let stille = 0;
     setInterval(async () => {
       if (!vist) return;
-      if (live.paused && live.webkitPresentationMode !== 'picture-in-picture') { spor('var på pause'); afspil(); }
+      if (live.paused) { spor('var på pause'); afspil(); }
+      const lilleVindue = live.webkitPresentationMode === 'picture-in-picture';
+      if (lilleVindue && holdVaagen.paused) holdVaagen.play().catch((e) => spor('hold vågen: ' + e.name));
+      if (!lilleVindue) holdVaagen.pause();
       let antal = 0;
       (await vist.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') antal = s.framesDecoded; });
       stille = antal === sidsteAntal ? stille + 1 : 0;
@@ -344,6 +347,10 @@ $('genindlaes-station').onclick = () => location.reload();
 
 // iOS fryser websider kort efter, man forlader dem. En video i lille vindue (billede-i-billede) holder siden og live i gang.
 const live = $('live');
+// Når telefonen låses, stopper iOS appen, medmindre den afspiller lyd, og så er det lille vindue sort bagefter. En lydløs fil holder den i gang.
+// shortcut: live bruger også data, mens telefonen er låst med lille vindue åbent. Skal ændres, hvis dataforbruget bliver et problem.
+const holdVaagen = new Audio('stille.wav');
+holdVaagen.loop = true;
 $('pip').hidden = !(live.requestPictureInPicture || live.webkitSetPresentationMode);
 $('pip').onclick = async () => {
   try {
