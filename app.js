@@ -214,6 +214,42 @@ async function sletGamleKlip() {
 }
 
 // ---------- Se med (iPhone) ----------
+// Midlertidig fejlsøgning af sort skærm efter låsning: skriver tilstanden (ingen billeder eller personlige data) i Supabase-projektets egen log.
+// Fjernes, når fejlen er løst.
+let sporLinjer = [];
+let sporTil = 0;
+const sporStart = Date.now();
+function spor(tekst) {
+  sporTil = Date.now() + 60_000;
+  sporLinjer.push(`${Math.round((Date.now() - sporStart) / 100) / 10} ${tekst}`);
+}
+function startSpor() {
+  const lerred = document.createElement('canvas');
+  lerred.width = lerred.height = 8;
+  const tegn = lerred.getContext('2d', { willReadFrequently: true });
+  ['pause', 'playing', 'emptied', 'webkitpresentationmodechanged'].forEach((h) => live.addEventListener(h, () => spor(h)));
+  let sidst = Date.now();
+  setInterval(() => {
+    const hul = Date.now() - sidst;
+    sidst = Date.now();
+    if (hul > 4000) spor(`frosset ${Math.round(hul / 1000)}s`);
+  }, 1000);
+  setInterval(async () => {
+    if (Date.now() > sporTil) return;
+    tegn.drawImage(live, 0, 0, 8, 8);
+    const d = tegn.getImageData(0, 0, 8, 8).data;
+    const lys = Math.round(d.reduce((a, v, i) => (i % 4 < 3 ? a + v : a), 0) / 192);
+    const til = sporTil;
+    const spores = live.srcObject?.getVideoTracks()[0];
+    spor(`lys=${lys} billeder=${live.getVideoPlaybackQuality?.().totalVideoFrames} pause=${live.paused} klar=${live.readyState} spor=${spores?.readyState}/${spores?.muted} kanal=${sb.realtime.isConnected?.()} ${document.visibilityState} ${live.webkitPresentationMode ?? ''}`);
+    sporTil = til;
+    const sendes = sporLinjer.slice(-15);
+    sporLinjer = [];
+    await fetch(`${SUPABASE_URL}/rest/v1/spor?v8=${encodeURIComponent(sendes.join(';'))}`, { headers: { apikey: SUPABASE_KEY } })
+      .catch(() => { sporLinjer = [...sendes, ...sporLinjer].slice(-15); });
+  }, 5000);
+}
+
 let genforbind = null;
 
 $('start-se').onclick = async () => {
@@ -224,6 +260,7 @@ $('start-se').onclick = async () => {
   $('beskeder-tip').hidden = kanBeskeder;
   if (kanBeskeder) opdaterBeskedKnap();
   visKlip();
+  startSpor();
 
   let mig; // nyt navn for hvert forsøg, så svar fra et gammelt forsøg ikke blandes sammen med det nye
   let pc = null; // det nyeste forsøg
@@ -242,6 +279,7 @@ $('start-se').onclick = async () => {
       let billede;
       ny.ontrack = (e) => (billede = e.streams[0]);
       ny.onconnectionstatechange = () => {
+        spor('pc ' + ny.connectionState);
         if (pc !== ny) return;
         liveStatus(LIVE_TEKST[ny.connectionState] ?? '');
         if (ny.connectionState === 'connected' && vist !== ny) {
@@ -250,7 +288,7 @@ $('start-se').onclick = async () => {
           $('live').srcObject = billede;
           afspil();
         }
-        if (ny.connectionState === 'failed' && !mangler) { mangler = true; spoerg(); }
+        if (ny.connectionState === 'failed' && !mangler) genforbind(); // beskedkanalen er ofte død samtidig, så et nyt "hej" alene får intet svar
       };
       await ny.setRemoteDescription(m.sdp);
       await ny.setLocalDescription(await ny.createAnswer());
@@ -266,13 +304,28 @@ $('start-se').onclick = async () => {
     };
     spoerg();
     // Efter låsning kan iOS stadig melde "connected", selv om billede og beskedkanal er døde. Derfor startes begge altid forfra.
+    let sidstForsoeg = 0;
     genforbind = async () => {
+      sidstForsoeg = Date.now();
+      spor('genforbind');
       mangler = true;
       liveStatus('Live: forbinder igen …');
       await sb.realtime.disconnect();
       sb.realtime.connect();
       spoerg();
     };
+    // iOS fortæller ikke altid siden, at telefonen er låst op. Derfor holder den selv øje med, om der stadig kommer nye billeder.
+    let sidsteAntal = -1;
+    let stille = 0;
+    setInterval(async () => {
+      if (!vist) return;
+      if (live.paused && live.webkitPresentationMode !== 'picture-in-picture') { spor('var på pause'); afspil(); }
+      let antal = 0;
+      (await vist.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') antal = s.framesDecoded; });
+      stille = antal === sidsteAntal ? stille + 1 : 0;
+      sidsteAntal = antal;
+      if (stille >= 3 && Date.now() - sidstForsoeg > 15_000) { spor('ingen nye billeder'); genforbind(); }
+    }, 1000);
     liveStatus('Live: venter på hundestationen … (er den startet på iPad\'en?)');
   } catch (e) {
     liveStatus('Live: kunne ikke forbinde: ' + (e?.message ?? e));
@@ -280,6 +333,7 @@ $('start-se').onclick = async () => {
 };
 
 document.addEventListener('visibilitychange', () => {
+  spor(document.visibilityState);
   if (document.visibilityState !== 'visible' || !genforbind) return;
   $('live').play().catch(() => {}); // iOS sætter videoen på pause i baggrunden og starter den ikke selv igen
   genforbind();
