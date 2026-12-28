@@ -226,32 +226,40 @@ $('start-se').onclick = async () => {
 
   const mig = crypto.randomUUID();
   let pc = null;
+  let mangler = true; // true, indtil hundestationen har svaret med et nyt tilbud
+  let naeste;
   try {
     const send = await aabnKanal(async (m) => {
-      if (m.type === 'klar') send({ type: 'hej', fra: mig });
+      if (m.type === 'klar') { mangler = true; spoerg(); }
       if (m.type !== 'tilbud' || m.til !== mig) return;
+      mangler = false;
       liveStatus('Live: fandt hundestationen, forbinder …');
       pc?.close();
       const ny = (pc = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
       ny.ontrack = (e) => ($('live').srcObject = e.streams[0]);
       ny.onconnectionstatechange = () => {
+        if (pc !== ny) return;
         liveStatus(LIVE_TEKST[ny.connectionState] ?? '');
-        if (ny.connectionState === 'failed' && pc === ny) pc = null; // så spørger vi igen om lidt
+        if (ny.connectionState === 'failed') { mangler = true; spoerg(); }
       };
       await ny.setRemoteDescription(m.sdp);
       await ny.setLocalDescription(await ny.createAnswer());
       send({ type: 'svar', fra: mig, sdp: await faerdigBeskrivelse(ny) });
     });
     // Spørg igen hvert 10. sekund, indtil hundestationen svarer, hvis en besked er gået tabt.
-    const spoerg = () => { if (!pc) send({ type: 'hej', fra: mig }); };
+    const spoerg = () => {
+      clearTimeout(naeste); // kun ét spørgsmål ad gangen, ellers krydser to svar hinanden
+      if (!mangler) return;
+      send({ type: 'hej', fra: mig });
+      naeste = setTimeout(spoerg, 10_000);
+    };
     spoerg();
-    setInterval(spoerg, 10_000);
-    // Når appen åbnes igen fra baggrunden, startes live forfra, hvis forbindelsen er død.
-    genforbind = () => {
-      if (pc?.connectionState === 'connected') return;
-      pc?.close();
-      pc = null;
+    // Efter låsning kan iOS stadig melde "connected", selv om billede og beskedkanal er døde. Derfor startes begge altid forfra.
+    genforbind = async () => {
+      mangler = true;
       liveStatus('Live: forbinder igen …');
+      await sb.realtime.disconnect();
+      sb.realtime.connect();
       spoerg();
     };
     liveStatus('Live: venter på hundestationen … (er den startet på iPad\'en?)');
