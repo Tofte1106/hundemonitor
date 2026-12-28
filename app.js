@@ -91,6 +91,7 @@ $('start-station').onclick = async () => {
           if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); forbindelser.delete(m.fra); }
         };
         stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+        setTimeout(() => { if (!pc.remoteDescription) { pc.close(); forbindelser.delete(m.fra); } }, 30_000); // telefonen nåede at starte et nyere forsøg
         await pc.setLocalDescription(await pc.createOffer());
         send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
       } else if (m.type === 'svar') {
@@ -224,8 +225,9 @@ $('start-se').onclick = async () => {
   if (kanBeskeder) opdaterBeskedKnap();
   visKlip();
 
-  const mig = crypto.randomUUID();
-  let pc = null;
+  let mig; // nyt navn for hvert forsøg, så svar fra et gammelt forsøg ikke blandes sammen med det nye
+  let pc = null; // det nyeste forsøg
+  let vist = null; // den forbindelse, der er billede fra
   let mangler = true; // true, indtil hundestationen har svaret med et nyt tilbud
   let naeste;
   try {
@@ -234,22 +236,31 @@ $('start-se').onclick = async () => {
       if (m.type !== 'tilbud' || m.til !== mig) return;
       mangler = false;
       liveStatus('Live: fandt hundestationen, forbinder …');
-      pc?.close();
+      if (pc !== vist) pc?.close();
+      const id = mig;
       const ny = (pc = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
-      ny.ontrack = (e) => ($('live').srcObject = e.streams[0]);
+      let billede;
+      ny.ontrack = (e) => (billede = e.streams[0]);
       ny.onconnectionstatechange = () => {
         if (pc !== ny) return;
         liveStatus(LIVE_TEKST[ny.connectionState] ?? '');
-        if (ny.connectionState === 'failed') { mangler = true; spoerg(); }
+        if (ny.connectionState === 'connected' && vist !== ny) {
+          vist?.close(); // først nu, så det gamle billede bliver stående, til det nye er klar
+          vist = ny;
+          $('live').srcObject = billede;
+          afspil();
+        }
+        if (ny.connectionState === 'failed' && !mangler) { mangler = true; spoerg(); }
       };
       await ny.setRemoteDescription(m.sdp);
       await ny.setLocalDescription(await ny.createAnswer());
-      send({ type: 'svar', fra: mig, sdp: await faerdigBeskrivelse(ny) });
+      send({ type: 'svar', fra: id, sdp: await faerdigBeskrivelse(ny) });
     });
     // Spørg igen hvert 10. sekund, indtil hundestationen svarer, hvis en besked er gået tabt.
     const spoerg = () => {
       clearTimeout(naeste); // kun ét spørgsmål ad gangen, ellers krydser to svar hinanden
       if (!mangler) return;
+      mig = crypto.randomUUID();
       send({ type: 'hej', fra: mig });
       naeste = setTimeout(spoerg, 10_000);
     };
@@ -288,6 +299,16 @@ $('pip').onclick = async () => {
   }
 };
 $('skift-rolle').onclick = () => { localStorage.removeItem('rolle'); location.reload(); };
+
+// iOS kan nekte at starte et nyt billede med lyd uden et tryk. Så hellere billede uden lyd end en sort skærm.
+function afspil() {
+  live.play().catch((e) => {
+    if (e.name !== 'NotAllowedError') return;
+    live.muted = true;
+    $('lyd').textContent = '🔊 Slå lyd til';
+    live.play().catch(() => {});
+  });
+}
 
 $('lyd').onclick = () => {
   $('live').muted = !$('live').muted;
