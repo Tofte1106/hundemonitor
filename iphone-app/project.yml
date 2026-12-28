@@ -15,9 +15,12 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSCameraUsageDescription: Kameraet viser hunden, når iPad'en er hundestation.
+        NSMicrophoneUsageDescription: Mikrofonen hører, om hunden gør, når iPad'en er hundestation.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dk.hundemonitor.app
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
