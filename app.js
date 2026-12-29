@@ -35,13 +35,17 @@ vis(session ? 'valg' : 'login');
 async function aabnKanal(naarBesked) {
   let ch;
   for (;;) {
+    let koblet = false;
     try {
       await sb.realtime.setAuth();
       ch = sb.channel('hund', { config: { private: true } });
       ch.on('broadcast', { event: 'signal' }, ({ payload }) => naarBesked(payload));
       await new Promise((ok, fejl) => ch.subscribe((s, err) => {
-        if (s === 'SUBSCRIBED') ok();
-        else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
+        if (s === 'SUBSCRIBED') {
+          if (koblet) naarBesked({ type: 'genkoblet' });
+          koblet = true;
+          ok();
+        } else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
       }));
       break;
     } catch (e) {
@@ -56,11 +60,14 @@ async function aabnKanal(naarBesked) {
   };
 }
 
-// shortcut: venter på alle netværksveje før svaret sendes (1–3 sek. ekstra), i stedet for at sende dem løbende.
+// shortcut: venter kort på netværksveje før svaret sendes, i stedet for at sende dem løbende.
+// Den offentlige adresse (srflx) er nok, medmindre der er en mellemstation (TURN) i config.js. Så ventes der på den (relay).
+const NOK = JSON.stringify(ICE_SERVERS).includes('"turn') ? 'relay' : 'srflx';
 async function faerdigBeskrivelse(pc) {
   if (pc.iceGatheringState !== 'complete') {
     await new Promise((ok) => {
       pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && ok());
+      pc.addEventListener('icecandidate', (e) => e.candidate?.type === NOK && setTimeout(ok, 300));
       setTimeout(ok, 3000);
     });
   }
@@ -69,29 +76,61 @@ async function faerdigBeskrivelse(pc) {
 
 // ---------- Hundestation (iPad) ----------
 let stream;
+const forbindelser = new Map();
 let igangType = null;
 let sidstBesked = 0;
+
+// iPad'en husker kamera og skydere.
+for (const id of ['kamera', 'lyd-graense', 'bev-graense']) {
+  $(id).value = localStorage.getItem(id) ?? $(id).value;
+  $(id).addEventListener('change', () => localStorage.setItem(id, $(id).value));
+}
+
+async function hentKamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: $('kamera').value, width: 1280, height: 720, frameRate: 20 },
+    audio: true,
+  });
+  $('station-video').srcObject = stream;
+}
 
 $('start-station').onclick = async () => {
   const lydCtx = new AudioContext(); // skal oprettes og startes direkte i trykket, ellers blokerer Safari lyden
   lydCtx.resume();
   vis('station');
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: $('kamera').value, width: 1280, height: 720 },
-      audio: true,
-    });
+    await hentKamera();
   } catch (e) {
     return status('Fik ikke adgang til kamera og mikrofon: ' + e.message);
   }
-  $('station-video').srcObject = stream;
+  localStorage.setItem('rolle', 'station'); // næste gang starter iPad'en selv
   await holdSkaermTaendt();
-  startDetektion(lydCtx);
+  const skiftMikrofon = startDetektion(lydCtx);
 
-  status('Overvåger. Klip og beskeder er slået til.');
-  const forbindelser = new Map();
+  let send;
+  // iOS kan tage kamera eller mikrofon (opkald, Siri, andre apps). Så hentes de igen, og telefonerne kobler på igen.
+  let henter = false;
+  setInterval(async () => {
+    if (henter || document.visibilityState !== 'visible') return;
+    if (stream.getTracks().every((t) => t.readyState === 'live' && !t.muted)) return;
+    henter = true;
+    kameraTekst = 'Kamera eller mikrofon er stoppet. Prøver at starte igen …';
+    stationStatus();
+    try {
+      await hentKamera();
+      skiftMikrofon();
+      send?.({ type: 'klar' });
+      kameraTekst = '';
+    } catch (e) {
+      kameraTekst = `Kamera eller mikrofon er stoppet (${e.message}). Prøver igen om 10 sekunder …`;
+    }
+    henter = false;
+    stationStatus();
+  }, 10_000);
+
   let nyeste;
-  const send = await aabnKanal(async (m) => {
+  send = await aabnKanal(async (m) => {
     if (m.type === 'hej') {
       liveStatus('Live: en telefon kobler på …');
       forbindelser.get(m.fra)?.close();
@@ -101,7 +140,8 @@ $('start-station').onclick = async () => {
         if (pc === nyeste) liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
         if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); forbindelser.delete(m.fra); }
       };
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      // Loft på 1 Mbit/s (ca. 450 MB i timen), så live ikke tømmer mobildata.
+      stream.getTracks().forEach((t) => pc.addTransceiver(t, { streams: [stream], sendEncodings: t.kind === 'video' ? [{ maxBitrate: 1_000_000 }] : [{}] }));
       setTimeout(() => { if (!pc.remoteDescription) { pc.close(); forbindelser.delete(m.fra); } }, 30_000); // telefonen nåede at starte et nyere forsøg
       await pc.setLocalDescription(await pc.createOffer());
       send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
@@ -116,9 +156,11 @@ $('start-station').onclick = async () => {
 async function holdSkaermTaendt() {
   try {
     await navigator.wakeLock.request('screen');
+    skaermTekst = '';
   } catch {
-    status('Kunne ikke holde skærmen tændt. Sæt Autolås til "Aldrig" i iPad\'ens indstillinger.');
+    skaermTekst = 'Kunne ikke holde skærmen tændt. Sæt Autolås til "Aldrig" i iPad\'ens indstillinger.';
   }
+  stationStatus();
 }
 document.addEventListener('visibilitychange', () => {
   if (stream && document.visibilityState === 'visible') holdSkaermTaendt();
@@ -133,7 +175,8 @@ function startDetektion(lydCtx) {
 
   const analyser = lydCtx.createAnalyser();
   analyser.fftSize = 2048;
-  lydCtx.createMediaStreamSource(stream).connect(analyser);
+  let kilde = lydCtx.createMediaStreamSource(stream);
+  kilde.connect(analyser);
   // Safari måler kun lyd, der løber hele vejen til højttaleren, så den sendes videre med lydstyrke 0.
   const stille = lydCtx.createGain();
   stille.gain.value = 0;
@@ -169,6 +212,13 @@ function startDetektion(lydCtx) {
     if (bevaegelse(forrige, billede, Number($('bev-graense').value))) haendelse('bevaegelse');
     forrige = billede;
   }, 500);
+
+  return () => {
+    kilde.disconnect();
+    kilde = lydCtx.createMediaStreamSource(stream);
+    kilde.connect(analyser);
+    vaek();
+  };
 }
 
 // Sender "Hunden gør" til telefonerne og returnerer en læsbar tekst om, hvordan det gik.
@@ -180,10 +230,12 @@ async function sendBesked() {
   return data.telefoner ? `sendt til ${data.sendt} af ${data.telefoner} telefoner` : 'ingen telefoner har slået beskeder til';
 }
 
-// iPad'ens gule linje samler sidste klip og sidste besked, så det ene ikke overskriver det andet.
-let klipTekst = '';
+// iPad'ens gule linje samler fejl, sidste klip og sidste besked, så det ene ikke overskriver det andet.
+let kameraTekst = '';
+let skaermTekst = '';
+let klipTekst = 'Klip og beskeder er slået til.';
 let beskedTekst = '';
-const stationStatus = () => status(['Overvåger.', klipTekst, beskedTekst].filter(Boolean).join(' '));
+const stationStatus = () => status([kameraTekst || 'Overvåger.', skaermTekst, klipTekst, beskedTekst].filter(Boolean).join(' '));
 
 async function haendelse(type) {
   if (type === 'goe' && maaSendeBesked(sidstBesked, Date.now())) {
@@ -198,19 +250,33 @@ async function haendelse(type) {
   igangType = type;
   const start = new Date();
   const mime = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm';
-  const optager = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 800_000 });
+  let optager;
+  try {
+    optager = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 800_000 });
+    optager.start();
+  } catch (e) {
+    igangType = null; // ellers bliver der aldrig optaget igen
+    klipTekst = 'Klip kunne ikke optages: ' + e.message;
+    return stationStatus();
+  }
   const dele = [];
   optager.ondataavailable = (e) => dele.push(e.data);
   optager.onstop = async () => {
     const navn = klipNavn(start, igangType, mime === 'video/mp4' ? 'mp4' : 'webm');
     igangType = null;
-    const { error } = await sb.storage.from('klip').upload(navn, new Blob(dele, { type: mime }), { contentType: mime });
+    const klip = new Blob(dele, { type: mime });
+    let error;
+    for (let forsoeg = 0; forsoeg < 30; forsoeg++) { // prøver i 5 minutter, hvis nettet er væk
+      if (forsoeg) await new Promise((ok) => setTimeout(ok, 10_000));
+      ({ error } = await sb.storage.from('klip').upload(navn, klip, { contentType: mime }));
+      if (error?.statusCode === '409') error = null; // nåede frem i et tidligere forsøg
+      if (!error) break;
+    }
     klipTekst = error ? 'Klip kunne ikke gemmes: ' + error.message : `Sidste klip kl. ${tidspunkt(start)}.`;
     stationStatus();
     sletGamleKlip();
   };
-  optager.start();
-  setTimeout(() => optager.stop(), 15_000);
+  setTimeout(() => optager.state !== 'inactive' && optager.stop(), 15_000);
 }
 
 async function sletGamleKlip() {
@@ -240,6 +306,7 @@ $('start-se').onclick = async () => {
   let naeste;
   const send = await aabnKanal(async (m) => {
     if (m.type === 'klar') { mangler = true; spoerg(); }
+    if (m.type === 'genkoblet') spoerg(); // et svar, der kom, før kanalen var klar, er tabt
     if (m.type !== 'tilbud' || m.til !== mig) return;
     mangler = false;
     liveStatus('Live: fandt hundestationen, forbinder …');
@@ -316,7 +383,7 @@ $('pip').onclick = async () => {
     status('Lille vindue virker ikke her: ' + e.message);
   }
 };
-$('skift-rolle').onclick = () => { localStorage.removeItem('rolle'); location.reload(); };
+$('skift-rolle').onclick = $('skift-rolle-station').onclick = () => { localStorage.removeItem('rolle'); location.reload(); };
 
 // iOS kan nekte at starte et nyt billede med lyd uden et tryk. Så hellere billede uden lyd end en sort skærm.
 function afspil() {
@@ -352,9 +419,39 @@ async function visKlip() {
     li.textContent = `${d.toLocaleDateString('da-DK', { weekday: 'short' })} kl. ${tidspunkt(d)} – ${k.type === 'goe' ? 'gø' : 'bevægelse'}`;
     const video = document.createElement('video');
     Object.assign(video, { controls: true, preload: 'none', playsInline: true, src: links[i].signedUrl });
-    li.append(video);
+    li.append(video, gemKnap(k.navn, links[i].signedUrl));
     return li;
   }));
+}
+
+// Åbner telefonens delemenu, hvor "Arkiver video" lægger klippet i Fotos.
+function gemKnap(navn, link) {
+  const knap = document.createElement('button');
+  const tekst = '⬇ Gem på telefonen';
+  knap.textContent = tekst;
+  knap.hidden = !navigator.canShare;
+  let fil;
+  knap.onclick = async () => {
+    knap.disabled = true;
+    try {
+      if (!fil) {
+        knap.textContent = 'Henter …';
+        const svar = await fetch(link);
+        if (!svar.ok) throw new Error('klippet kunne ikke hentes');
+        const indhold = await svar.blob();
+        fil = new File([indhold], navn, { type: indhold.type });
+      }
+      await navigator.share({ files: [fil] });
+      knap.textContent = tekst;
+    } catch (e) {
+      if (e.name === 'AbortError') knap.textContent = tekst; // brugeren lukkede menuen
+      else if (e.name === 'NotAllowedError') knap.textContent = 'Klar. Tryk igen for at gemme'; // iOS kræver et nyt tryk, hvis hentningen tog lang tid
+      else knap.textContent = 'Kunne ikke gemme. Prøv igen';
+    } finally {
+      knap.disabled = false;
+    }
+  };
+  return knap;
 }
 
 // Knappen viser, om denne telefon allerede får beskeder, og slår dem til eller fra.
@@ -392,5 +489,6 @@ $('test-besked').onclick = async () => {
   status('Testbesked ' + (await sendBesked()) + '.');
 };
 
-// Telefonen husker "Se med" og åbner direkte i live.
-if (session && localStorage.getItem('rolle') === 'se') $('start-se').click();
+// Telefonen åbner direkte i live, og iPad'en starter selv overvågningen, hvis siden er blevet genindlæst.
+const rolle = localStorage.getItem('rolle');
+if (session && rolle) $(rolle === 'se' ? 'start-se' : 'start-station').click();
