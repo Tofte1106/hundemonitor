@@ -1,4 +1,4 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.121.0';
 import { SUPABASE_URL, SUPABASE_KEY, VAPID_PUBLIC, ICE_SERVERS } from './config.js';
 import { lydNiveau, erGoe, bevaegelse, maaSendeBesked, erGammel, klipNavn, laesKlipNavn } from './logik.js';
 
@@ -27,19 +27,29 @@ $('login-form').onsubmit = async (e) => {
   status('');
   vis('valg');
 };
-$('log-ud').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+$('log-ud').onclick = async () => { await sb.auth.signOut({ scope: 'local' }); location.reload(); };
 const { data: { session } } = await sb.auth.getSession();
 vis(session ? 'valg' : 'login');
 
 // ---------- Forbindelse mellem iPad og telefon (privat realtime-kanal) ----------
 async function aabnKanal(naarBesked) {
-  await sb.realtime.setAuth();
-  const ch = sb.channel('hund', { config: { private: true } });
-  ch.on('broadcast', { event: 'signal' }, ({ payload }) => naarBesked(payload));
-  await new Promise((ok, fejl) => ch.subscribe((s, err) => {
-    if (s === 'SUBSCRIBED') ok();
-    else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
-  }));
+  let ch;
+  for (;;) {
+    try {
+      await sb.realtime.setAuth();
+      ch = sb.channel('hund', { config: { private: true } });
+      ch.on('broadcast', { event: 'signal' }, ({ payload }) => naarBesked(payload));
+      await new Promise((ok, fejl) => ch.subscribe((s, err) => {
+        if (s === 'SUBSCRIBED') ok();
+        else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
+      }));
+      break;
+    } catch (e) {
+      liveStatus(`Live: kunne ikke forbinde (${e?.message ?? e}). Prøver igen om 10 sekunder …`);
+      if (ch) await sb.removeChannel(ch);
+      await new Promise((ok) => setTimeout(ok, 10_000));
+    }
+  }
   return async (payload) => {
     const svar = await ch.send({ type: 'broadcast', event: 'signal', payload });
     if (svar !== 'ok') liveStatus(`Live: kunne ikke sende signal (${svar}).`);
@@ -78,32 +88,29 @@ $('start-station').onclick = async () => {
   await holdSkaermTaendt();
   startDetektion(lydCtx);
 
+  status('Overvåger. Klip og beskeder er slået til.');
   const forbindelser = new Map();
-  try {
-    const send = await aabnKanal(async (m) => {
-      if (m.type === 'hej') {
-        liveStatus('Live: en telefon kobler på …');
-        forbindelser.get(m.fra)?.close();
-        const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-        forbindelser.set(m.fra, pc);
-        pc.onconnectionstatechange = () => {
-          liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
-          if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); forbindelser.delete(m.fra); }
-        };
-        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-        setTimeout(() => { if (!pc.remoteDescription) { pc.close(); forbindelser.delete(m.fra); } }, 30_000); // telefonen nåede at starte et nyere forsøg
-        await pc.setLocalDescription(await pc.createOffer());
-        send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
-      } else if (m.type === 'svar') {
-        await forbindelser.get(m.fra)?.setRemoteDescription(m.sdp);
-      }
-    });
-    send({ type: 'klar' });
-    status('Overvåger. Klip og beskeder er slået til.');
-    liveStatus('Live: klar. Venter på en telefon.');
-  } catch (e) {
-    liveStatus('Live virker ikke: ' + (e?.message ?? e));
-  }
+  let nyeste;
+  const send = await aabnKanal(async (m) => {
+    if (m.type === 'hej') {
+      liveStatus('Live: en telefon kobler på …');
+      forbindelser.get(m.fra)?.close();
+      const pc = (nyeste = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
+      forbindelser.set(m.fra, pc);
+      pc.onconnectionstatechange = () => {
+        if (pc === nyeste) liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
+        if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); forbindelser.delete(m.fra); }
+      };
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      setTimeout(() => { if (!pc.remoteDescription) { pc.close(); forbindelser.delete(m.fra); } }, 30_000); // telefonen nåede at starte et nyere forsøg
+      await pc.setLocalDescription(await pc.createOffer());
+      send({ type: 'tilbud', til: m.fra, sdp: await faerdigBeskrivelse(pc) });
+    } else if (m.type === 'svar') {
+      await forbindelser.get(m.fra)?.setRemoteDescription(m.sdp);
+    }
+  });
+  send({ type: 'klar' });
+  liveStatus('Live: klar. Venter på en telefon.');
 };
 
 async function holdSkaermTaendt() {
@@ -167,6 +174,7 @@ function startDetektion(lydCtx) {
 // Sender "Hunden gør" til telefonerne og returnerer en læsbar tekst om, hvordan det gik.
 async function sendBesked() {
   const { data, error } = await sb.functions.invoke('send-besked', { body: { tid: tidspunkt(new Date()) } });
+  if (error || (data.fejl && !data.sendt)) sidstBesked = 0; // ingen fik beskeden, så næste gø prøver igen
   if (error) return 'fejlede: ' + ((await error.context?.text?.().catch(() => '')) || error.message);
   if (data.fejl) return 'fejlede: ' + data.fejl;
   return data.telefoner ? `sendt til ${data.sendt} af ${data.telefoner} telefoner` : 'ingen telefoner har slået beskeder til';
@@ -230,67 +238,63 @@ $('start-se').onclick = async () => {
   let vist = null; // den forbindelse, der er billede fra
   let mangler = true; // true, indtil hundestationen har svaret med et nyt tilbud
   let naeste;
-  try {
-    const send = await aabnKanal(async (m) => {
-      if (m.type === 'klar') { mangler = true; spoerg(); }
-      if (m.type !== 'tilbud' || m.til !== mig) return;
-      mangler = false;
-      liveStatus('Live: fandt hundestationen, forbinder …');
-      if (pc !== vist) pc?.close();
-      const id = mig;
-      const ny = (pc = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
-      let billede;
-      ny.ontrack = (e) => (billede = e.streams[0]);
-      ny.onconnectionstatechange = () => {
-        if (pc !== ny) return;
-        liveStatus(LIVE_TEKST[ny.connectionState] ?? '');
-        if (ny.connectionState === 'connected' && vist !== ny) {
-          vist?.close(); // først nu, så det gamle billede bliver stående, til det nye er klar
-          vist = ny;
-          $('live').srcObject = billede;
-          afspil();
-        }
-        if (ny.connectionState === 'failed' && !mangler) genforbind(); // beskedkanalen er ofte død samtidig, så et nyt "hej" alene får intet svar
-      };
-      await ny.setRemoteDescription(m.sdp);
-      await ny.setLocalDescription(await ny.createAnswer());
-      send({ type: 'svar', fra: id, sdp: await faerdigBeskrivelse(ny) });
-    });
-    // Spørg igen hvert 10. sekund, indtil hundestationen svarer, hvis en besked er gået tabt.
-    const spoerg = () => {
-      clearTimeout(naeste); // kun ét spørgsmål ad gangen, ellers krydser to svar hinanden
-      if (!mangler) return;
-      mig = crypto.randomUUID();
-      send({ type: 'hej', fra: mig });
-      naeste = setTimeout(spoerg, 10_000);
+  const send = await aabnKanal(async (m) => {
+    if (m.type === 'klar') { mangler = true; spoerg(); }
+    if (m.type !== 'tilbud' || m.til !== mig) return;
+    mangler = false;
+    liveStatus('Live: fandt hundestationen, forbinder …');
+    if (pc !== vist) pc?.close();
+    const id = mig;
+    const ny = (pc = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
+    let billede;
+    ny.ontrack = (e) => (billede = e.streams[0]);
+    ny.onconnectionstatechange = () => {
+      if (pc !== ny) return;
+      liveStatus(LIVE_TEKST[ny.connectionState] ?? '');
+      if (ny.connectionState === 'connected' && vist !== ny) {
+        vist?.close(); // først nu, så det gamle billede bliver stående, til det nye er klar
+        vist = ny;
+        $('live').srcObject = billede;
+        afspil();
+      }
+      if (ny.connectionState === 'failed' && !mangler) genforbind(); // beskedkanalen er ofte død samtidig, så et nyt "hej" alene får intet svar
     };
+    await ny.setRemoteDescription(m.sdp);
+    await ny.setLocalDescription(await ny.createAnswer());
+    send({ type: 'svar', fra: id, sdp: await faerdigBeskrivelse(ny) });
+  });
+  // Spørg igen hvert 10. sekund, indtil hundestationen svarer, hvis en besked er gået tabt.
+  const spoerg = () => {
+    clearTimeout(naeste); // kun ét spørgsmål ad gangen, ellers krydser to svar hinanden
+    if (!mangler) return;
+    mig = crypto.randomUUID();
+    send({ type: 'hej', fra: mig });
+    naeste = setTimeout(spoerg, 10_000);
+  };
+  spoerg();
+  // Efter låsning kan iOS stadig melde "connected", selv om billede og beskedkanal er døde. Derfor startes begge altid forfra.
+  let sidstForsoeg = 0;
+  genforbind = async () => {
+    sidstForsoeg = Date.now();
+    mangler = true;
+    liveStatus('Live: forbinder igen …');
+    await sb.realtime.disconnect();
+    sb.realtime.connect();
     spoerg();
-    // Efter låsning kan iOS stadig melde "connected", selv om billede og beskedkanal er døde. Derfor startes begge altid forfra.
-    let sidstForsoeg = 0;
-    genforbind = async () => {
-      sidstForsoeg = Date.now();
-      mangler = true;
-      liveStatus('Live: forbinder igen …');
-      await sb.realtime.disconnect();
-      sb.realtime.connect();
-      spoerg();
-    };
-    // iOS fortæller ikke altid siden, at telefonen er låst op. Derfor holder den selv øje med, om der stadig kommer nye billeder.
-    let sidsteAntal = -1;
-    let stille = 0;
-    setInterval(async () => {
-      if (!vist) return;
-      if (live.paused && live.webkitPresentationMode !== 'picture-in-picture') afspil();
-      let antal = 0;
-      (await vist.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') antal = s.framesDecoded; });
-      stille = antal === sidsteAntal ? stille + 1 : 0;
-      sidsteAntal = antal;
-      if (stille >= 3 && Date.now() - sidstForsoeg > 15_000) genforbind();
-    }, 1000);
-    liveStatus('Live: venter på hundestationen … (er den startet på iPad\'en?)');
-  } catch (e) {
-    liveStatus('Live: kunne ikke forbinde: ' + (e?.message ?? e));
-  }
+  };
+  // iOS fortæller ikke altid siden, at telefonen er låst op. Derfor holder den selv øje med, om der stadig kommer nye billeder.
+  let sidsteAntal = -1;
+  let stille = 0;
+  setInterval(async () => {
+    if (!vist) return;
+    if (live.paused && live.webkitPresentationMode !== 'picture-in-picture') afspil();
+    let antal = 0;
+    (await vist.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') antal = s.framesDecoded; });
+    stille = antal === sidsteAntal ? stille + 1 : 0;
+    sidsteAntal = antal;
+    if (stille >= 3 && Date.now() - sidstForsoeg > 15_000) genforbind();
+  }, 1000);
+  liveStatus('Live: venter på hundestationen … (er den startet på iPad\'en?)');
 };
 
 document.addEventListener('visibilitychange', () => {
@@ -332,6 +336,7 @@ $('lyd').onclick = () => {
 $('opdater').onclick = () => visKlip();
 
 async function visKlip() {
+  sletGamleKlip(); // iPad'en rydder kun op, når den selv gemmer et klip
   const liste = $('klip');
   const { data, error } = await sb.storage.from('klip').list('', { limit: 1000, sortBy: { column: 'name', order: 'desc' } });
   if (error) return (liste.textContent = 'Kunne ikke hente klip: ' + error.message);
@@ -339,7 +344,7 @@ async function visKlip() {
     .map((f) => ({ navn: f.name, ...laesKlipNavn(f.name) }))
     .filter((k) => k.tid && !erGammel(k.tid, Date.now()));
   if (!klip.length) return (liste.textContent = 'Ingen klip det seneste døgn.');
-  const { data: links, error: linkFejl } = await sb.storage.from('klip').createSignedUrls(klip.map((k) => k.navn), 3600);
+  const { data: links, error: linkFejl } = await sb.storage.from('klip').createSignedUrls(klip.map((k) => k.navn), 86_400);
   if (linkFejl) return (liste.textContent = 'Kunne ikke hente klip: ' + linkFejl.message);
   liste.replaceChildren(...klip.map((k, i) => {
     const li = document.createElement('li');
