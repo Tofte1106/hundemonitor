@@ -17,6 +17,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSCameraUsageDescription: Kameraet viser hunden, når iPad'en er hundestation.
+        NSPhotoLibraryAddUsageDescription: Bruges, når du gemmer et klip i Fotos.
         NSMicrophoneUsageDescription: Mikrofonen hører, om hunden gør, når iPad'en er hundestation.
     settings:
       base:
