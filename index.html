@@ -4,80 +4,245 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Hundemonitor">
+  <meta name="theme-color" content="#10241f">
   <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="ikoner/ikon-180.png">
+  <link rel="icon" href="ikoner/ikon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" media="print" onload="this.media='all'"><!-- må ikke forsinke overvågningen -->
   <title>Hundemonitor</title>
   <style>
-    body { font: 17px/1.4 -apple-system, system-ui, sans-serif; margin: 0 auto; padding: 16px; max-width: 720px; }
-    button, input, select { font: inherit; }
-    button { padding: 12px 18px; border-radius: 10px; border: 1px solid #888; background: #f2f2f2; margin: 4px 0; }
-    button.stor { display: block; width: 100%; font-size: 20px; padding: 18px; }
-    input[type=email], input[type=password] { display: block; width: 100%; box-sizing: border-box; padding: 10px; margin: 6px 0 12px; }
-    video { width: 100%; background: #000; border-radius: 10px; }
-    label { display: block; margin: 10px 0; }
-    input[type=range] { width: 100%; }
-    .maaler { position: relative; height: 28px; background: #ddd; border-radius: 6px; overflow: hidden; }
-    #lydbar { height: 100%; width: 0; background: #3a3; transition: width 0.1s; }
-    #lyd-streg { position: absolute; top: 0; bottom: 0; width: 3px; background: #c00; }
-    #status, #live-status { padding: 8px 12px; background: #fff7d6; border-radius: 8px; min-height: 1.4em; }
-    #live-status { background: #e3f0ff; }
-    #status:empty, #live-status:empty { display: none; }
-    #klip { list-style: none; padding: 0; }
-    #klip li { margin: 14px 0; }
+    :root { color-scheme: dark; --bund: #10241f; --flade: #21483e; --streg: #2c5a4e; --tekst: #f3f7f2; --svag: #d3e2da; --mint: #7fc4a6; --koral: #ff8a6b; }
+    * { box-sizing: border-box; min-width: 0; }
+    [hidden] { display: none !important; }
+    html { background: var(--bund); -webkit-text-size-adjust: 100%; }
+    body { margin: 0; background: var(--bund); color: var(--tekst); font: 17px/1.4 'Schibsted Grotesk', -apple-system, system-ui, sans-serif; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 32px; line-height: 1.1; letter-spacing: -.4px; }
+    h2 { font-size: 20px; line-height: 1.2; }
+    button, input, select { font: inherit; color: inherit; }
+    button { min-height: 52px; padding: 12px 18px; border: 0; border-radius: 16px; background: var(--flade); font-weight: 500; cursor: pointer; }
+    button:disabled { opacity: .6; }
+    button.lys { background: var(--tekst); color: var(--bund); }
+    button.tekstknap { min-height: 44px; padding: 8px 4px; background: none; color: var(--svag); }
+    :focus-visible { outline: 3px solid var(--mint); outline-offset: 2px; }
+    svg.i { display: block; flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    video { display: block; width: 100%; background: #0a1814; }
+    input[type=range] { display: block; width: 100%; height: 36px; margin: 0; accent-color: var(--mint); }
+    [data-plads]:has(> #status:empty), [data-plads]:has(> #live-status:empty), body[data-live=ja] [data-plads=live-status] { display: none; }
+    .svag { color: var(--svag); font-size: 15px; }
+    #status, #live-status { padding: 12px 16px; border-radius: 14px; background: var(--flade); font-size: 16px; }
+    #status:empty, #live-status:empty, body[data-live=ja] #live-status { display: none; }
+    .maerke { display: inline-flex; align-items: center; gap: 9px; min-height: 40px; padding: 6px 16px; border-radius: 20px; background: var(--bund); font-size: 16px; font-weight: 500; }
+    .prik { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--mint); }
+    #station[data-fejl=ja] .prik { background: var(--koral); }
+    .hele { display: grid; place-items: center; width: 44px; height: 44px; min-height: 0; padding: 0; border-radius: 50%; background: var(--bund); }
+
+    /* Log ind og start */
+    #login, #valg { max-width: 460px; min-height: 100vh; min-height: 100dvh; margin: auto; padding: max(40px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: center; gap: 18px; }
+    .top { display: flex; flex-direction: column; gap: 18px; margin-bottom: 12px; }
+    .top img { width: 104px; height: 104px; border-radius: 24px; }
+    #login-form { display: flex; flex-direction: column; gap: 16px; }
+    #login-form label, .felt { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
+    input[type=email], input[type=password], select { width: 100%; min-height: 52px; padding: 10px 14px; border: 1px solid #5d8a7c; border-radius: 14px; background: var(--flade); }
+    .rolle { display: flex; align-items: center; gap: 16px; min-height: 84px; padding: 14px 20px; border-radius: 20px; text-align: left; font-size: 19px; }
+    .rolle span span { display: block; font-size: 15px; font-weight: 400; }
+    .rolle svg.i { width: 30px; height: 30px; }
+
+    /* Se med (iPhone) */
+    #se { max-width: 720px; margin: auto; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+    .billede { position: relative; }
+    #live { height: 54vh; min-height: 260px; object-fit: cover; }
+    .billede::after { content: ''; position: absolute; inset: auto 0 0; height: 130px; background: linear-gradient(rgba(16, 36, 31, 0), var(--bund)); pointer-events: none; }
+    .over { position: absolute; z-index: 1; top: max(14px, calc(env(safe-area-inset-top) + 6px)); left: 16px; right: 16px; display: flex; justify-content: space-between; align-items: center; }
+    #se .prik { background: #8aa39a; }
+    body[data-live=ja] #se .prik { background: var(--koral); }
+    .under { position: absolute; z-index: 1; left: 20px; right: 20px; bottom: 12px; }
+    .under h1 { font-size: 30px; }
+    body.hele-billedet #live { height: auto; min-height: 200px; max-height: 70vh; object-fit: contain; padding-top: calc(env(safe-area-inset-top) + 64px); }
+    body.hele-billedet .billede::after { display: none; }
+    body.hele-billedet .under { position: static; padding: 14px 20px 4px; }
+    .plads { padding: 0 16px; }
+    .plads > * { margin-top: 10px; }
+    .knapper { display: flex; gap: 10px; padding: 12px 16px 0; }
+    .knapper button { flex: 1; min-height: 74px; padding: 10px 4px; border-radius: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 15px; line-height: 1.2; }
+    .raekke { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 20px 4px; }
+    #klip { display: flex; gap: 12px; margin: 0; padding: 4px 20px 8px; list-style: none; overflow-x: auto; scroll-padding-left: 20px; scrollbar-width: none; }
+    #klip::-webkit-scrollbar { display: none; }
+    #klip li { flex: none; width: 148px; }
+    #klip li.tom { width: auto; color: var(--svag); }
+    #klip.alle { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 18px 12px; }
+    #klip.alle li { width: auto; }
+    .kort { display: block; width: 100%; padding: 0; background: none; text-align: left; font-size: 16px; }
+    .kort .ramme { display: block; position: relative; aspect-ratio: 16 / 10; border-radius: 14px; overflow: hidden; background: var(--flade); }
+    .kort video { height: 100%; object-fit: cover; background: none; pointer-events: none; }
+    .kort .spil { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--bund); }
+    .kort .spil svg, .kort .type svg { width: 18px; height: 18px; }
+    .kort .type { display: flex; align-items: center; gap: 6px; padding-top: 8px; color: #b9dccd; }
+    .kort .type.goe { color: #ffa68d; }
+    .kort .tid { display: block; font-size: 15px; font-weight: 400; color: var(--svag); }
+    .beskeder { padding: 12px 20px 0; }
+    #beskeder { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 0; background: none; text-align: left; font-weight: 400; }
+    #beskeder span { flex: 1; }
+    #beskeder i { flex: none; width: 52px; height: 32px; padding: 3px; border-radius: 16px; background: #54786d; transition: background .15s; }
+    #beskeder i::before { content: ''; display: block; width: 26px; height: 26px; border-radius: 50%; background: var(--tekst); transition: transform .15s; }
+    #beskeder[aria-checked=true] i { background: var(--mint); }
+    #beskeder[aria-checked=true] i::before { transform: translateX(20px); background: var(--bund); }
+    #afspiller { width: min(720px, calc(100vw - 24px)); padding: 16px; border: 0; border-radius: 24px; background: var(--bund); color: var(--tekst); }
+    #afspiller::backdrop { background: rgba(5, 14, 11, .85); }
+    #afspiller video { max-height: 62vh; margin: 12px 0; border-radius: 14px; }
+    #afspiller .raekke { padding: 0; }
+    #gem-plads button { width: 100%; }
+
+    /* Hundestation (iPad) */
+    #station { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+    .kamera { position: relative; height: 50vh; }
+    #station-video { width: 100%; height: 100%; object-fit: cover; }
+    body.hele-billedet #station-video { object-fit: contain; }
+    .kamera .over { justify-content: flex-start; flex-wrap: wrap; gap: 10px; }
+    #live-status { background: var(--bund); }
+    #se #live-status { background: var(--flade); }
+    .kamera #live-status { min-height: 40px; padding: 8px 16px; border-radius: 20px; }
+    .panel { display: flex; flex-direction: column; gap: 24px; padding: 26px max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); background: var(--bund); }
+    .panel > * { flex: none; }
+    .gruppe { display: flex; flex-direction: column; gap: 8px; }
+    .gruppe label { font-weight: 700; }
+    .ender { display: flex; justify-content: space-between; }
+    .maaler { position: relative; height: 36px; border-radius: 12px; background: var(--flade); overflow: hidden; }
+    #lydbar { height: 100%; width: 0; background: var(--mint); transition: width .1s; }
+    #lyd-streg { position: absolute; top: 0; bottom: 0; width: 4px; background: var(--koral); }
+    .linjer { gap: 12px; padding-top: 20px; border-top: 1px solid var(--streg); }
+    .linjer p { display: flex; gap: 10px; font-size: 16px; }
+    .par { display: flex; gap: 10px; margin-top: auto; }
+    .par button { flex: 1; }
+    @media (min-width: 900px) and (orientation: landscape) {
+      #station { display: block; position: relative; height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+      .kamera { height: 100%; }
+      #station-video { object-position: 100% 50%; } /* midten af billedet ligger fri af panelet */
+      .kamera .over { right: 380px; }
+      body.hele-billedet .kamera { padding-right: 380px; }
+      .panel { position: absolute; top: max(20px, env(safe-area-inset-top)); right: 20px; bottom: 20px; width: 340px; padding: 26px 24px 22px; border-radius: 28px; overflow-y: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   </style>
 </head>
 <body>
-  <h1>Hundemonitor</h1>
-  <p id="status" role="status" aria-live="polite"></p>
-  <p id="live-status" class="status" role="status" aria-live="polite"></p>
+  <svg hidden>
+    <symbol id="i-lyd" viewBox="0 0 24 24"><path d="M4 9.500v5h3.500l4.500 4v-13l-4.500 4zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></symbol>
+    <symbol id="i-lydloes" viewBox="0 0 24 24"><path d="M4 9.500v5h3.500l4.500 4v-13l-4.500 4zM16 9.500l5 5M21 9.500l-5 5"/></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.500"/><rect x="12" y="11.500" width="6.500" height="5" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-igen" viewBox="0 0 24 24"><path d="M19.500 12a7.500 7.500 0 1 1-2.300-5.400M19.500 3.500v4.200h-4.200"/></symbol>
+    <symbol id="i-klokke" viewBox="0 0 24 24"><path d="M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15zM10 20.500h4"/></symbol>
+    <symbol id="i-spil" viewBox="0 0 24 24"><path d="M8 5.500v13l10.500-6.500z" fill="currentColor"/></symbol>
+    <symbol id="i-hele" viewBox="0 0 24 24"><path d="M4 9V4.500h5M20 9V4.500h-5M4 15v4.500h5M20 15v4.500h-5"/></symbol>
+    <symbol id="i-bevaegelse" viewBox="0 0 24 24"><path d="M4 12h3l2.500-6 4.500 12 2.500-6H20"/></symbol>
+    <symbol id="i-goe" viewBox="0 0 24 24"><path d="M4 5h16v11h-8l-4.500 4V16H4z"/></symbol>
+    <symbol id="i-klip" viewBox="0 0 24 24"><rect x="4" y="4.500" width="16" height="15" rx="2.500"/><path d="M10 9v6l5-3z" fill="currentColor"/></symbol>
+    <symbol id="i-kamera" viewBox="0 0 24 24"><rect x="3" y="6.500" width="12.500" height="11" rx="2.500"/><path d="m15.500 11 5.500-3.500v9L15.500 13"/></symbol>
+    <symbol id="i-telefon" viewBox="0 0 24 24"><rect x="6.500" y="3" width="11" height="18" rx="2.500"/><path d="M10.500 18h3"/></symbol>
+  </svg>
 
   <section id="login" hidden>
+    <div class="top"><img src="ikoner/ikon.svg" alt=""><h1>Hundemonitor</h1></div>
     <form id="login-form">
       <label>E-mail <input id="email" type="email" autocomplete="username" required></label>
       <label>Adgangskode <input id="kode" type="password" autocomplete="current-password" required></label>
-      <button class="stor" type="submit">Log ind</button>
+      <button class="lys" type="submit">Log ind</button>
     </form>
+    <div data-plads="status"></div>
   </section>
 
   <section id="valg" hidden>
-    <label>Kamera på iPad'en
+    <div class="top"><img src="ikoner/ikon.svg" alt=""><h1>Hvad skal denne enhed?</h1></div>
+    <button class="rolle lys" id="start-se"><svg class="i" aria-hidden="true"><use href="#i-telefon"/></svg><span>Se med<span>På din iPhone</span></span></button>
+    <button class="rolle" id="start-station"><svg class="i" aria-hidden="true"><use href="#i-kamera"/></svg><span>Start hundestation<span>På iPad'en hos hunden</span></span></button>
+    <label class="felt">Kamera på iPad'en
       <select id="kamera">
         <option value="environment" selected>Bagsidekamera</option>
         <option value="user">Forsidekamera (samme side som skærmen)</option>
       </select>
     </label>
-    <button class="stor" id="start-station">🐶 Start hundestation (iPad)</button>
-    <button class="stor" id="start-se">👀 Se med (iPhone)</button>
-    <button id="log-ud">Log ud</button>
+    <div data-plads="status"></div>
+    <button id="log-ud" class="tekstknap">Log ud</button>
   </section>
 
   <section id="station" hidden>
-    <video id="station-video" autoplay playsinline muted></video>
-    <p>Lyd lige nu (den røde streg er grænsen for gø)</p>
-    <div class="maaler" aria-hidden="true"><div id="lydbar"></div><div id="lyd-streg"></div></div>
-    <p id="lyd-tip" hidden>Lydmåleren er sat på pause af iPad'en. Tryk et sted på skærmen for at starte den.</p>
-    <label>Lydgrænse for gø (lavere = mere følsom)
-      <input id="lyd-graense" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
-    <label>Grænse for bevægelse (lavere = mere følsom)
-      <input id="bev-graense" type="range" min="0.01" max="0.3" step="0.01" value="0.05"></label>
-    <p>Lad Safari stå åben med denne side, og lad iPad'en stå tændt.</p>
-    <p>Skru ned for skærmens lysstyrke, så holder batteriet længere.</p>
-    <button id="genindlaes-station">↻ Genindlæs</button>
-    <button id="skift-rolle-station">Tilbage til start</button>
+    <div class="kamera">
+      <video id="station-video" autoplay playsinline muted></video>
+      <div class="over">
+        <span class="maerke"><span class="prik"></span><span id="station-maerke">Starter</span></span>
+        <span class="maerke" id="seere" hidden></span>
+        <div data-plads="live-status"></div>
+        <button class="hele" aria-label="Skift mellem hele billedet og fuld skærm"><svg class="i" aria-hidden="true"><use href="#i-hele"/></svg></button>
+      </div>
+    </div>
+    <div class="panel">
+      <h1>Hundestation</h1>
+      <div data-plads="status"></div>
+      <div class="gruppe">
+        <h2>Lyd lige nu</h2>
+        <div class="maaler" aria-hidden="true"><div id="lydbar"></div><div id="lyd-streg"></div></div>
+        <p class="svag">Over stregen tæller det som gø.</p>
+        <p id="lyd-tip" hidden>Lydmåleren er sat på pause af iPad'en. Tryk et sted på skærmen for at starte den.</p>
+      </div>
+      <div class="gruppe">
+        <label for="lyd-graense">Gø</label>
+        <input id="lyd-graense" type="range" min="0.02" max="0.5" step="0.01" value="0.15">
+        <div class="ender svag"><span>Mere følsom</span><span>Mindre følsom</span></div>
+      </div>
+      <div class="gruppe">
+        <label for="bev-graense">Bevægelse</label>
+        <input id="bev-graense" type="range" min="0.01" max="0.3" step="0.01" value="0.05">
+        <div class="ender svag"><span>Mere følsom</span><span>Mindre følsom</span></div>
+      </div>
+      <div class="gruppe linjer" aria-live="polite">
+        <p><svg class="i" aria-hidden="true"><use href="#i-klip"/></svg><span id="klip-linje"></span></p>
+        <p><svg class="i" aria-hidden="true"><use href="#i-klokke"/></svg><span id="besked-linje"></span></p>
+      </div>
+      <p class="svag">Lad siden stå åben, og lad iPad'en stå tændt. Skru ned for lysstyrken, så holder batteriet længere.</p>
+      <div class="par">
+        <button id="skift-rolle-station">Til start</button>
+        <button id="genindlaes-station" class="lys">Genindlæs</button>
+      </div>
+    </div>
   </section>
 
   <section id="se" hidden>
-    <video id="live" autoplay playsinline muted></video>
-    <button id="lyd">🔊 Slå lyd til</button>
-    <button id="genindlaes">↻ Genindlæs</button>
-    <button id="pip" hidden>⧉ Se i lille vindue (mens du bruger andre apps)</button>
-    <button id="beskeder" hidden>🔔 Slå beskeder til på denne telefon</button>
-    <button id="test-besked" hidden>Send testbesked</button>
-    <p id="beskeder-tip" hidden>For at få beskeder: tryk på Del-knappen i Safari, vælg "Føj til hjemmeskærm", og åbn siden derfra.</p>
-    <h2>Klip fra det seneste døgn <button id="opdater">Opdater</button></h2>
+    <div class="billede">
+      <video id="live" autoplay playsinline muted></video>
+      <div class="over">
+        <span class="maerke"><span class="prik"></span><span id="live-maerke">Ikke live</span></span>
+        <button class="hele" aria-label="Skift mellem hele billedet og fuld skærm"><svg class="i" aria-hidden="true"><use href="#i-hele"/></svg></button>
+      </div>
+      <div class="under"><h1>Hunden lige nu</h1><p id="sidst-goet" class="svag"></p></div>
+    </div>
+    <div class="plads" data-plads="live-status"></div>
+    <div class="knapper">
+      <button id="lyd"><svg class="i" aria-hidden="true"><use href="#i-lydloes"/></svg><span>Slå lyd til</span></button>
+      <button id="pip" hidden><svg class="i" aria-hidden="true"><use href="#i-pip"/></svg><span>Lille vindue</span></button>
+      <button id="genindlaes"><svg class="i" aria-hidden="true"><use href="#i-igen"/></svg><span>Genindlæs</span></button>
+    </div>
+    <div class="plads" data-plads="status"></div>
+    <div class="raekke"><h2>Det seneste døgn</h2><button id="vis-alle" class="tekstknap" aria-expanded="false" hidden>Vis alle</button></div>
     <ul id="klip"></ul>
-    <button id="skift-rolle">Tilbage til start</button>
+    <div class="beskeder">
+      <button id="beskeder" role="switch" aria-checked="false" hidden><svg class="i" aria-hidden="true"><use href="#i-klokke"/></svg><span>Besked, når hunden gør</span><i></i></button>
+      <button id="test-besked" hidden>Send testbesked</button>
+      <p id="besked-svar" class="svag" role="status" aria-live="polite"></p>
+      <p id="beskeder-tip" class="svag" hidden>For at få beskeder: tryk på Del-knappen i Safari, vælg "Føj til hjemmeskærm", og åbn siden derfra.</p>
+      <p><button id="skift-rolle" class="tekstknap">Til start</button></p>
+    </div>
+    <dialog id="afspiller" aria-labelledby="klip-titel">
+      <div class="raekke"><h2 id="klip-titel"></h2><button id="luk-klip">Luk</button></div>
+      <video id="klip-video" controls playsinline></video>
+      <div id="gem-plads"></div>
+    </dialog>
   </section>
 
-  <script type="module" src="app.js?v=14"></script>
+  <p id="status" role="status" aria-live="polite"></p>
+  <p id="live-status" role="status" aria-live="polite"></p>
+
+  <script type="module" src="app.js?v=15"></script>
 </body>
 </html>

@@ -4,9 +4,18 @@ import { lydNiveau, erGoe, bevaegelse, maaSendeBesked, erGammel, klipNavn, laesK
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
-const vis = (id) => document.querySelectorAll('section').forEach((s) => (s.hidden = s.id !== id));
+// Viser én skærm og flytter de to statuslinjer ind på deres plads på den.
+const vis = (id) => {
+  document.querySelectorAll('section').forEach((s) => (s.hidden = s.id !== id));
+  for (const linje of ['status', 'live-status']) document.querySelector(`#${id} [data-plads="${linje}"]`)?.append($(linje));
+};
 const status = (tekst) => ($('status').textContent = tekst);
-const liveStatus = (tekst) => ($('live-status').textContent = tekst);
+const liveStatus = (tekst) => {
+  $('live-status').textContent = tekst;
+  const erLive = tekst === LIVE_TEKST.connected;
+  document.body.dataset.live = erLive ? 'ja' : 'nej';
+  $('live-maerke').textContent = erLive ? 'Live' : 'Ikke live';
+};
 const LIVE_TEKST = {
   new: 'Live: starter …',
   connecting: 'Live: forbinder …',
@@ -18,6 +27,13 @@ const LIVE_TEKST = {
 const tidspunkt = (d) => d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
 
 navigator.serviceWorker?.register('sw.js');
+
+// Kameraet fylder skærmen, så siderne skæres af. Knappen viser hele billedet, og valget huskes.
+const heleBilledet = (til) => document.body.classList.toggle('hele-billedet', til);
+heleBilledet(localStorage.getItem('hele-billedet') === 'ja');
+document.querySelectorAll('.hele').forEach((knap) => (knap.onclick = () => {
+  localStorage.setItem('hele-billedet', heleBilledet() ? 'ja' : 'nej');
+}));
 
 // ---------- Login ----------
 $('login-form').onsubmit = async (e) => {
@@ -102,6 +118,7 @@ $('start-station').onclick = async () => {
   try {
     await hentKamera();
   } catch (e) {
+    visMaerke('Overvåger ikke');
     return status('Fik ikke adgang til kamera og mikrofon: ' + e.message);
   }
   localStorage.setItem('rolle', 'station'); // næste gang starter iPad'en selv
@@ -139,6 +156,7 @@ $('start-station').onclick = async () => {
       pc.onconnectionstatechange = () => {
         if (pc === nyeste) liveStatus(LIVE_TEKST[pc.connectionState] ?? '');
         if (['failed', 'closed'].includes(pc.connectionState)) { pc.close(); forbindelser.delete(m.fra); }
+        visSeere();
       };
       // Loft på 1 Mbit/s (ca. 450 MB i timen), så live ikke tømmer mobildata.
       stream.getTracks().forEach((t) => pc.addTransceiver(t, { streams: [stream], sendEncodings: t.kind === 'video' ? [{ maxBitrate: 1_000_000 }] : [{}] }));
@@ -152,6 +170,12 @@ $('start-station').onclick = async () => {
   send({ type: 'klar' });
   liveStatus('Live: klar. Venter på en telefon.');
 };
+
+function visSeere() {
+  const antal = [...forbindelser.values()].filter((pc) => pc.connectionState === 'connected').length;
+  $('seere').hidden = !antal;
+  $('seere').textContent = antal === 1 ? '1 telefon ser med' : `${antal} telefoner ser med`;
+}
 
 async function holdSkaermTaendt() {
   try {
@@ -185,7 +209,9 @@ function startDetektion(lydCtx) {
   let lydVindue = [];
 
   setInterval(() => {
-    $('lyd-tip').hidden = lydCtx.state === 'running';
+    const koerer = lydCtx.state === 'running';
+    $('lyd-tip').hidden = koerer;
+    if (koerer !== hoererLyd) { hoererLyd = koerer; visMaerke(); }
     analyser.getByteTimeDomainData(lydData);
     const niveau = lydNiveau(lydData);
     lydVindue = [...lydVindue, niveau].slice(-10); // det seneste sekund
@@ -193,7 +219,7 @@ function startDetektion(lydCtx) {
     const graense = Number($('lyd-graense').value);
     const top = Math.max(...lydVindue);
     $('lydbar').style.width = `${Math.min(100, (top / 0.5) * 100)}%`;
-    $('lydbar').style.background = top > graense ? '#d33' : '#3a3';
+    $('lydbar').style.background = top > graense ? 'var(--koral)' : 'var(--mint)';
     $('lyd-streg').style.left = `${(graense / 0.5) * 100}%`;
     if (erGoe(lydVindue, graense)) {
       lydVindue = [];
@@ -230,12 +256,22 @@ async function sendBesked() {
   return data.telefoner ? `sendt til ${data.sendt} af ${data.telefoner} telefoner` : 'ingen telefoner har slået beskeder til';
 }
 
-// iPad'ens gule linje samler fejl, sidste klip og sidste besked, så det ene ikke overskriver det andet.
+// Fejl, sidste klip og sidste besked har hver sin linje på iPad'en, så det ene ikke overskriver det andet.
 let kameraTekst = '';
 let skaermTekst = '';
-let klipTekst = 'Klip og beskeder er slået til.';
-let beskedTekst = '';
-const stationStatus = () => status([kameraTekst || 'Overvåger.', skaermTekst, klipTekst, beskedTekst].filter(Boolean).join(' '));
+let klipTekst = 'Ingen klip endnu.';
+let beskedTekst = 'Ingen beskeder sendt endnu.';
+let hoererLyd = true;
+function visMaerke(fejl = kameraTekst ? 'Overvåger ikke' : hoererLyd ? '' : 'Hører ikke lyd') {
+  $('station-maerke').textContent = fejl || 'Overvåger';
+  $('station').dataset.fejl = fejl ? 'ja' : 'nej';
+}
+function stationStatus() {
+  visMaerke();
+  status([kameraTekst, skaermTekst].filter(Boolean).join(' '));
+  $('klip-linje').textContent = klipTekst;
+  $('besked-linje').textContent = beskedTekst;
+}
 
 async function haendelse(type) {
   if (type === 'goe' && maaSendeBesked(sidstBesked, Date.now())) {
@@ -279,8 +315,8 @@ async function haendelse(type) {
   setTimeout(() => optager.state !== 'inactive' && optager.stop(), 15_000);
 }
 
-async function sletGamleKlip() {
-  const { data } = await sb.storage.from('klip').list('', { limit: 1000 });
+async function sletGamleKlip(data) {
+  if (!data) ({ data } = await sb.storage.from('klip').list('', { limit: 1000 }));
   const gamle = (data ?? [])
     .filter((f) => { const k = laesKlipNavn(f.name); return k && erGammel(k.tid, Date.now()); })
     .map((f) => f.name);
@@ -298,6 +334,7 @@ $('start-se').onclick = async () => {
   $('beskeder-tip').hidden = kanBeskeder;
   if (kanBeskeder) opdaterBeskedKnap();
   visKlip();
+  setInterval(() => document.visibilityState === 'visible' && visKlip(), 60_000); // så "Gøede sidst" passer
 
   let mig; // nyt navn for hvert forsøg, så svar fra et gammelt forsøg ikke blandes sammen med det nye
   let pc = null; // det nyeste forsøg
@@ -390,44 +427,113 @@ function afspil() {
   live.play().catch((e) => {
     if (e.name !== 'NotAllowedError') return;
     live.muted = true;
-    $('lyd').textContent = '🔊 Slå lyd til';
+    visLydKnap();
     live.play().catch(() => {});
   });
 }
 
+function visLydKnap() {
+  $('lyd').querySelector('use').setAttribute('href', live.muted ? '#i-lydloes' : '#i-lyd');
+  $('lyd').querySelector('span').textContent = live.muted ? 'Slå lyd til' : 'Slå lyd fra';
+}
 $('lyd').onclick = () => {
-  $('live').muted = !$('live').muted;
-  $('live').play();
-  $('lyd').textContent = $('live').muted ? '🔊 Slå lyd til' : '🔇 Slå lyd fra';
+  live.muted = !live.muted;
+  live.play();
+  visLydKnap();
 };
-$('opdater').onclick = () => visKlip();
+$('vis-alle').onclick = () => {
+  const alle = $('klip').classList.toggle('alle');
+  $('vis-alle').textContent = alle ? 'Vis færre' : 'Vis alle';
+  $('vis-alle').setAttribute('aria-expanded', alle);
+};
 
+// Kortene genbruges, så et klips billede kun hentes én gang, og først når kortet er på skærmen.
+// Højst 24 billeder holdes i hukommelsen ad gangen, så mange klip ikke får iOS til at lukke siden.
+const klipKort = new Map();
+const hentede = [];
+const hentBillede = new IntersectionObserver((kort) => kort.forEach(({ isIntersecting, target }) => {
+  if (!isIntersecting) return;
+  hentBillede.unobserve(target);
+  target.src = target.dataset.src;
+  hentede.push(target);
+  if (hentede.length <= 24) return;
+  const aeldst = hentede.shift();
+  aeldst.removeAttribute('src');
+  aeldst.load();
+  hentBillede.observe(aeldst);
+}));
+
+const ikon = (navn) => `<svg class="i" aria-hidden="true"><use href="#i-${navn}"/></svg>`;
+const klipTid = (d) => `${d.toDateString() === new Date().toDateString() ? 'I dag' : 'I går'} ${tidspunkt(d)}`;
+
+let henterKlip = false;
 async function visKlip() {
-  sletGamleKlip(); // iPad'en rydder kun op, når den selv gemmer et klip
+  if (henterKlip) return;
+  henterKlip = true;
+  try { await hentKlip(); } finally { henterKlip = false; }
+}
+
+async function hentKlip() {
   const liste = $('klip');
+  const besked = (tekst) => {
+    const li = document.createElement('li');
+    li.className = 'tom';
+    li.textContent = tekst;
+    liste.replaceChildren(li);
+    $('vis-alle').hidden = true;
+  };
   const { data, error } = await sb.storage.from('klip').list('', { limit: 1000, sortBy: { column: 'name', order: 'desc' } });
-  if (error) return (liste.textContent = 'Kunne ikke hente klip: ' + error.message);
+  const fejl = (e) => { if (!liste.querySelector('.kort')) besked('Kunne ikke hente klip: ' + e.message); }; // klip, der allerede vises, bliver stående
+  if (error) return fejl(error);
+  sletGamleKlip(data); // iPad'en rydder kun op, når den selv gemmer et klip
   const klip = (data ?? [])
     .map((f) => ({ navn: f.name, ...laesKlipNavn(f.name) }))
     .filter((k) => k.tid && !erGammel(k.tid, Date.now()));
-  if (!klip.length) return (liste.textContent = 'Ingen klip det seneste døgn.');
-  const { data: links, error: linkFejl } = await sb.storage.from('klip').createSignedUrls(klip.map((k) => k.navn), 86_400);
-  if (linkFejl) return (liste.textContent = 'Kunne ikke hente klip: ' + linkFejl.message);
-  liste.replaceChildren(...klip.map((k, i) => {
-    const li = document.createElement('li');
-    const d = new Date(k.tid);
-    li.textContent = `${d.toLocaleDateString('da-DK', { weekday: 'short' })} kl. ${tidspunkt(d)} – ${k.type === 'goe' ? 'gø' : 'bevægelse'}`;
-    const video = document.createElement('video');
-    Object.assign(video, { controls: true, preload: 'none', playsInline: true, src: links[i].signedUrl });
-    li.append(video, gemKnap(k.navn, links[i].signedUrl));
-    return li;
-  }));
+  const goe = klip.find((k) => k.type === 'goe');
+  $('sidst-goet').textContent = goe ? `Gøede sidst ${klipTid(new Date(goe.tid)).toLowerCase()}` : 'Ingen gø det seneste døgn';
+  for (const navn of klipKort.keys()) if (!klip.some((k) => k.navn === navn)) klipKort.delete(navn);
+  if (!klip.length) return besked('Ingen klip det seneste døgn.');
+  const nye = klip.filter((k) => !klipKort.has(k.navn));
+  if (nye.length) {
+    const { data: links, error: linkFejl } = await sb.storage.from('klip').createSignedUrls(nye.map((k) => k.navn), 86_400);
+    if (linkFejl) return fejl(linkFejl);
+    nye.forEach((k, i) => klipKort.set(k.navn, lavKort(k, links[i].signedUrl)));
+  }
+  const kort = klip.map((k) => klipKort.get(k.navn));
+  kort.forEach((li, i) => (li.querySelector('.tid').textContent = klipTid(new Date(klip[i].tid)))); // "I dag" bliver til "I går"
+  if (kort.length !== liste.children.length || kort.some((li, i) => li !== liste.children[i])) liste.replaceChildren(...kort);
+  $('vis-alle').hidden = kort.length < 3;
 }
+
+let lydFoerKlip = false;
+function lavKort(k, link) {
+  const li = document.createElement('li');
+  const type = k.type === 'goe' ? 'Gø' : 'Bevægelse';
+  li.innerHTML = `<button class="kort"><span class="ramme"><video muted playsinline preload="metadata"></video><span class="spil">${ikon('spil')}</span></span>
+    <span class="type ${k.type}">${ikon(k.type)}${type}</span><span class="tid"></span></button>`;
+  const billede = li.querySelector('video');
+  billede.dataset.src = link + '#t=0.1'; // iOS viser først et billede, når der er bedt om et tidspunkt
+  billede.onerror = () => { if (billede.hasAttribute('src')) klipKort.delete(k.navn); }; // laves igen ved næste hentning
+  hentBillede.observe(billede);
+  li.querySelector('button').onclick = () => {
+    $('klip-titel').textContent = `${type}, ${klipTid(new Date(k.tid)).toLowerCase()}`;
+    $('klip-video').src = link;
+    $('gem-plads').replaceChildren(gemKnap(k.navn, link));
+    lydFoerKlip = !live.muted;
+    live.muted = true; // ellers taler live og klippet i munden på hinanden
+    $('afspiller').showModal();
+    $('klip-video').play().catch(() => {}); // kan altid startes med videoens egen knap
+  };
+  return li;
+}
+$('luk-klip').onclick = () => $('afspiller').close();
+$('afspiller').onclick = (e) => { if (e.target === $('afspiller')) $('afspiller').close(); }; // tryk ved siden af
+$('afspiller').onclose = () => { $('klip-video').removeAttribute('src'); $('klip-video').load(); live.muted = !lydFoerKlip; afspil(); };
 
 // Åbner telefonens delemenu, hvor "Arkiver video" lægger klippet i Fotos.
 function gemKnap(navn, link) {
   const knap = document.createElement('button');
-  const tekst = '⬇ Gem på telefonen';
+  const tekst = 'Gem på telefonen';
   knap.textContent = tekst;
   knap.hidden = !navigator.canShare;
   let fil;
@@ -457,36 +563,37 @@ function gemKnap(navn, link) {
 // Knappen viser, om denne telefon allerede får beskeder, og slår dem til eller fra.
 async function opdaterBeskedKnap() {
   const abonnement = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
-  $('beskeder').textContent = abonnement ? '🔕 Slå beskeder fra på denne telefon' : '🔔 Slå beskeder til på denne telefon';
+  $('beskeder').setAttribute('aria-checked', !!abonnement);
   $('test-besked').hidden = !abonnement;
   return abonnement;
 }
 
+const beskedSvar = (tekst) => ($('besked-svar').textContent = tekst); // står lige ved knapperne
 $('beskeder').onclick = async () => {
   const reg = await navigator.serviceWorker.ready;
   const eksisterende = await reg.pushManager.getSubscription();
   if (eksisterende) {
     await sb.from('push_abonnementer').delete().eq('endpoint', eksisterende.endpoint);
     await eksisterende.unsubscribe();
-    status('Beskeder er slået fra på denne telefon.');
+    beskedSvar('Beskeder er slået fra på denne telefon.');
     return opdaterBeskedKnap();
   }
-  if ((await Notification.requestPermission()) !== 'granted') return status('Beskeder blev ikke tilladt.');
+  if ((await Notification.requestPermission()) !== 'granted') return beskedSvar('Beskeder blev ikke tilladt.');
   const noegle = Uint8Array.from(atob(VAPID_PUBLIC.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const abonnement = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: noegle });
   const { error } = await sb.from('push_abonnementer').upsert({ endpoint: abonnement.endpoint, abonnement: abonnement.toJSON() });
   if (error) {
     await abonnement.unsubscribe(); // så knappen ikke påstår, at beskeder virker
-    status('Kunne ikke gemme beskeder: ' + error.message);
+    beskedSvar('Kunne ikke gemme beskeder: ' + error.message);
   } else {
-    status('Beskeder er slået til på denne telefon. Tryk "Send testbesked" for at prøve.');
+    beskedSvar('Beskeder er slået til på denne telefon. Tryk "Send testbesked" for at prøve.');
   }
   opdaterBeskedKnap();
 };
 
 $('test-besked').onclick = async () => {
-  status('Sender testbesked …');
-  status('Testbesked ' + (await sendBesked()) + '.');
+  beskedSvar('Sender testbesked …');
+  beskedSvar('Testbesked ' + (await sendBesked()) + '.');
 };
 
 // Telefonen åbner direkte i live, og iPad'en starter selv overvågningen, hvis siden er blevet genindlæst.
