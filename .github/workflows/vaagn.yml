@@ -2,7 +2,7 @@
 name: Hold Supabase vågen
 on:
   schedule:
-    - cron: '0 6 */3 * *'   # kl. 6 (UTC) hver 3. dag
+    - cron: '0 6 * * *'     # kl. 6 (UTC) hver dag
   workflow_dispatch:         # kan også startes med en knap under Actions
 permissions:
   contents: write
@@ -15,7 +15,11 @@ jobs:
         run: |
           URL=$(grep -oP "SUPABASE_URL = '\K[^']+" config.js)
           KEY=$(grep -oP "SUPABASE_KEY = '\K[^']+" config.js)
-          curl -fsS "$URL/rest/v1/push_abonnementer?select=endpoint&limit=1" -H "apikey: $KEY"
+          # Supabase skriver, at der typisk skal nogle få forespørgsler til om dagen. Én hver 3. dag gav en advarsel.
+          for i in 1 2 3 4 5; do
+            curl -fsS "$URL/rest/v1/push_abonnementer?select=endpoint&limit=1" -H "apikey: $KEY"
+            sleep 5
+          done
       # GitHub stopper skemaopgaver efter 60 dage uden ændringer, så der skrives en lille logfil.
       - name: Skriv tidsstempel
         run: |

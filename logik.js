@@ -28,6 +28,9 @@ export function bevaegelse(forrige, nu, graense) {
 
 export const maaSendeBesked = (sidst, nu) => nu - sidst >= FEM_MIN;
 
+// Gø optages altid. Bevægelse højst hvert 3. minut, så et helt døgns klip holder sig under Supabases gratis 1 GB.
+export const maaOptage = (type, sidstBevaegelse, nu) => type === 'goe' || nu - sidstBevaegelse >= 3 * 60_000;
+
 export const erGammel = (iso, nu) => nu - Date.parse(iso) > DOEGN;
 
 // Kolon er ikke sikkert i filnavne, så de erstattes med bindestreg.

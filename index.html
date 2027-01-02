@@ -59,6 +59,7 @@
     #se .prik { background: #8aa39a; }
     body[data-live=ja] #se .prik { background: var(--koral); }
     .under { position: absolute; z-index: 1; left: 20px; right: 20px; bottom: 12px; }
+    body[data-live=ja] #ikke-forbundet, #sidst-goet:empty + #ikke-forbundet { display: none; }
     .under h1 { font-size: 30px; }
     body.hele-billedet #live { height: auto; min-height: 200px; max-height: 70vh; object-fit: contain; padding-top: calc(env(safe-area-inset-top) + 64px); }
     body.hele-billedet .billede::after { display: none; }
@@ -215,7 +216,7 @@
         <span class="maerke"><span class="prik"></span><span id="live-maerke">Ikke live</span></span>
         <button class="hele" aria-label="Skift mellem hele billedet og fuld skærm"><svg class="i" aria-hidden="true"><use href="#i-hele"/></svg></button>
       </div>
-      <div class="under"><h1>Hunden lige nu</h1><p id="sidst-goet" class="svag"></p></div>
+      <div class="under"><h1>Hunden lige nu</h1><p class="svag"><span id="sidst-goet"></span><span id="ikke-forbundet">. iPad'en er ikke forbundet lige nu.</span></p></div>
     </div>
     <div class="plads" data-plads="live-status"></div>
     <div class="knapper">
@@ -243,6 +244,6 @@
   <p id="status" role="status" aria-live="polite"></p>
   <p id="live-status" role="status" aria-live="polite"></p>
 
-  <script type="module" src="app.js?v=15"></script>
+  <script type="module" src="app.js?v=16"></script>
 </body>
 </html>

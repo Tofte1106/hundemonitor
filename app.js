@@ -1,8 +1,9 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.121.0';
 import { SUPABASE_URL, SUPABASE_KEY, VAPID_PUBLIC, ICE_SERVERS } from './config.js';
-import { lydNiveau, erGoe, bevaegelse, maaSendeBesked, erGammel, klipNavn, laesKlipNavn } from './logik.js';
+import { lydNiveau, erGoe, bevaegelse, maaSendeBesked, maaOptage, erGammel, klipNavn, laesKlipNavn } from './logik.js?v=16';
 
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Biblioteket ligger i vores egen mappe, så siden ikke afhænger af en fremmed server. Det hentes her, så en gammel index.html i telefonens lager også virker.
+await new Promise((ok, fejl) => document.head.append(Object.assign(document.createElement('script'), { src: 'supabase.js?v=2.121.0', onload: ok, onerror: fejl })));
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 // Viser én skærm og flytter de to statuslinjer ind på deres plads på den.
 const vis = (id) => {
@@ -24,6 +25,7 @@ const LIVE_TEKST = {
   failed: 'Live: kunne ikke forbinde. Se "Hvis live ikke virker" i vejledningen.',
   closed: 'Live: lukket.',
 };
+const STATION_KLAR = 'Live: klar. Venter på en telefon.';
 const tidspunkt = (d) => d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
 
 navigator.serviceWorker?.register('sw.js');
@@ -43,37 +45,62 @@ $('login-form').onsubmit = async (e) => {
   status('');
   vis('valg');
 };
-$('log-ud').onclick = async () => { await sb.auth.signOut({ scope: 'local' }); location.reload(); };
+$('log-ud').onclick = async () => {
+  try { // ellers får telefonen stadig beskeder
+    const abonnement = await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription();
+    if (abonnement) await Promise.race([slaaBeskederFra(abonnement), new Promise((ok) => setTimeout(ok, 5000))]); // dårligt net må ikke holde på login
+  } catch {} // der logges ud under alle omstændigheder
+  await sb.auth.signOut({ scope: 'local' });
+  location.reload();
+};
 const { data: { session } } = await sb.auth.getSession();
 vis(session ? 'valg' : 'login');
 
 // ---------- Forbindelse mellem iPad og telefon (privat realtime-kanal) ----------
 async function aabnKanal(naarBesked) {
   let ch;
-  for (;;) {
-    let koblet = false;
-    try {
-      await sb.realtime.setAuth();
-      ch = sb.channel('hund', { config: { private: true } });
-      ch.on('broadcast', { event: 'signal' }, ({ payload }) => naarBesked(payload));
-      await new Promise((ok, fejl) => ch.subscribe((s, err) => {
-        if (s === 'SUBSCRIBED') {
-          if (koblet) naarBesked({ type: 'genkoblet' });
-          koblet = true;
-          ok();
-        } else if (s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') fejl(err ?? new Error(s));
-      }));
-      break;
-    } catch (e) {
-      liveStatus(`Live: kunne ikke forbinde (${e?.message ?? e}). Prøver igen om 10 sekunder …`);
-      if (ch) await sb.removeChannel(ch);
-      await new Promise((ok) => setTimeout(ok, 10_000));
+  let nyeste = 0; // kun det nyeste forsøg må røre kanalen
+  let harVaeretKoblet = false;
+  // Lukker forbindelsen og den gamle kanal helt og åbner nye. En gammel kanal kan tro, den stadig er koblet på, og så hører den intet.
+  const forfra = async () => {
+    const nr = ++nyeste;
+    while (nr === nyeste) {
+      try {
+        if (ch) {
+          await sb.realtime.disconnect();
+          while (sb.realtime.isDisconnecting()) await new Promise((ok) => setTimeout(ok, 100)); // et andet forsøg kan være i gang med at lukke
+          await sb.removeChannel(ch);
+        }
+        await sb.realtime.setAuth();
+        if (nr !== nyeste) return;
+        ch = sb.channel('hund', { config: { private: true } });
+        ch.on('broadcast', { event: 'signal' }, ({ payload }) => naarBesked(payload));
+        await new Promise((ok, fejl) => {
+          let koblet = false;
+          ch.subscribe((s, err) => {
+            if (s === 'SUBSCRIBED') {
+              if (harVaeretKoblet) naarBesked({ type: 'genkoblet' });
+              koblet = harVaeretKoblet = true;
+              ok();
+            } else if (!koblet) fejl(err ?? new Error(s));
+            else if (s === 'CLOSED' && nr === nyeste) setTimeout(() => nr === nyeste && forfra(), 2000); // serveren lukkede kanalen, og så kobler den ikke selv på igen
+          });
+        });
+        return;
+      } catch (e) {
+        if (nr !== nyeste) return;
+        liveStatus(`Live: kunne ikke forbinde (${e?.message ?? e}). Prøver igen om 10 sekunder …`);
+        if (ch) await sb.removeChannel(ch); // ellers prøver den gamle kanal også selv
+        await new Promise((ok) => setTimeout(ok, 10_000));
+      }
     }
-  }
-  return async (payload) => {
+  };
+  await forfra();
+  const send = async (payload) => {
     const svar = await ch.send({ type: 'broadcast', event: 'signal', payload });
     if (svar !== 'ok') liveStatus(`Live: kunne ikke sende signal (${svar}).`);
   };
+  return { send, forfra };
 }
 
 // shortcut: venter kort på netværksveje før svaret sendes, i stedet for at sende dem løbende.
@@ -95,6 +122,7 @@ let stream;
 const forbindelser = new Map();
 let igangType = null;
 let sidstBesked = 0;
+let sidstBevaegelse = 0;
 
 // iPad'en husker kamera og skydere.
 for (const id of ['kamera', 'lyd-graense', 'bev-graense']) {
@@ -115,14 +143,24 @@ $('start-station').onclick = async () => {
   const lydCtx = new AudioContext(); // skal oprettes og startes direkte i trykket, ellers blokerer Safari lyden
   lydCtx.resume();
   vis('station');
-  try {
-    await hentKamera();
-  } catch (e) {
-    visMaerke('Overvåger ikke');
-    return status('Fik ikke adgang til kamera og mikrofon: ' + e.message);
+  kameraTekst = 'Starter kamera og mikrofon …';
+  holdSkaermTaendt(); // også mens der ventes på kameraet
+  for (;;) {
+    try {
+      await hentKamera();
+      break;
+    } catch (e) {
+      // Et nej til kameraet kræver et menneske. Alt andet, fx at en anden app bruger det, går over, så der prøves igen.
+      const afvist = e.name === 'NotAllowedError' && document.visibilityState === 'visible';
+      kameraTekst = `Fik ikke adgang til kamera og mikrofon (${e.message}).` + (afvist ? ' Tryk Genindlæs, og tillad kamera og mikrofon.' : ' Prøver igen om 10 sekunder …');
+      stationStatus();
+      if (afvist) return;
+      await new Promise((ok) => setTimeout(ok, 10_000));
+    }
   }
+  kameraTekst = '';
+  stationStatus();
   localStorage.setItem('rolle', 'station'); // næste gang starter iPad'en selv
-  await holdSkaermTaendt();
   const skiftMikrofon = startDetektion(lydCtx);
 
   let send;
@@ -147,8 +185,10 @@ $('start-station').onclick = async () => {
   }, 10_000);
 
   let nyeste;
-  send = await aabnKanal(async (m) => {
-    if (m.type === 'hej') {
+  ({ send } = await aabnKanal(async (m) => {
+    if (m.type === 'genkoblet') {
+      liveStatus(nyeste?.connectionState === 'connected' ? LIVE_TEKST.connected : STATION_KLAR);
+    } else if (m.type === 'hej') {
       liveStatus('Live: en telefon kobler på …');
       forbindelser.get(m.fra)?.close();
       const pc = (nyeste = new RTCPeerConnection({ iceServers: ICE_SERVERS }));
@@ -166,9 +206,9 @@ $('start-station').onclick = async () => {
     } else if (m.type === 'svar') {
       await forbindelser.get(m.fra)?.setRemoteDescription(m.sdp);
     }
-  });
+  }));
   send({ type: 'klar' });
-  liveStatus('Live: klar. Venter på en telefon.');
+  liveStatus(STATION_KLAR);
 };
 
 function visSeere() {
@@ -187,7 +227,7 @@ async function holdSkaermTaendt() {
   stationStatus();
 }
 document.addEventListener('visibilitychange', () => {
-  if (stream && document.visibilityState === 'visible') holdSkaermTaendt();
+  if (!$('station').hidden && document.visibilityState === 'visible') holdSkaermTaendt();
 });
 
 function startDetektion(lydCtx) {
@@ -283,6 +323,7 @@ async function haendelse(type) {
     if (type === 'goe') igangType = 'goe'; // gø vinder over bevægelse i klippets navn
     return;
   }
+  if (!maaOptage(type, sidstBevaegelse, Date.now())) return;
   igangType = type;
   const start = new Date();
   const mime = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm';
@@ -290,6 +331,7 @@ async function haendelse(type) {
   try {
     optager = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 800_000 });
     optager.start();
+    if (type === 'bevaegelse') sidstBevaegelse = start.getTime();
   } catch (e) {
     igangType = null; // ellers bliver der aldrig optaget igen
     klipTekst = 'Klip kunne ikke optages: ' + e.message;
@@ -341,9 +383,12 @@ $('start-se').onclick = async () => {
   let vist = null; // den forbindelse, der er billede fra
   let mangler = true; // true, indtil hundestationen har svaret med et nyt tilbud
   let naeste;
-  const send = await aabnKanal(async (m) => {
+  const { send, forfra } = await aabnKanal(async (m) => {
     if (m.type === 'klar') { mangler = true; spoerg(); }
-    if (m.type === 'genkoblet') spoerg(); // et svar, der kom, før kanalen var klar, er tabt
+    if (m.type === 'genkoblet') {
+      if (mangler) spoerg(); // et svar, der kom, før kanalen var klar, er tabt
+      else liveStatus(LIVE_TEKST[pc.connectionState] ?? ''); // live kørte videre imens
+    }
     if (m.type !== 'tilbud' || m.til !== mig) return;
     mangler = false;
     liveStatus('Live: fandt hundestationen, forbinder …');
@@ -382,9 +427,7 @@ $('start-se').onclick = async () => {
     sidstForsoeg = Date.now();
     mangler = true;
     liveStatus('Live: forbinder igen …');
-    await sb.realtime.disconnect();
-    sb.realtime.connect();
-    spoerg();
+    await forfra(); // når kanalen er koblet på, kommer "genkoblet", og så spørges der
   };
   // iOS fortæller ikke altid siden, at telefonen er låst op. Derfor holder den selv øje med, om der stadig kommer nye billeder.
   let sidsteAntal = -1;
@@ -490,7 +533,7 @@ async function hentKlip() {
     .map((f) => ({ navn: f.name, ...laesKlipNavn(f.name) }))
     .filter((k) => k.tid && !erGammel(k.tid, Date.now()));
   const goe = klip.find((k) => k.type === 'goe');
-  $('sidst-goet').textContent = goe ? `Gøede sidst ${klipTid(new Date(goe.tid)).toLowerCase()}` : 'Ingen gø det seneste døgn';
+  $('sidst-goet').textContent = goe ? `Gøede sidst ${klipTid(new Date(goe.tid)).toLowerCase()}` : 'Ingen gø optaget det seneste døgn';
   for (const navn of klipKort.keys()) if (!klip.some((k) => k.navn === navn)) klipKort.delete(navn);
   if (!klip.length) return besked('Ingen klip det seneste døgn.');
   const nye = klip.filter((k) => !klipKort.has(k.navn));
@@ -568,13 +611,17 @@ async function opdaterBeskedKnap() {
   return abonnement;
 }
 
+async function slaaBeskederFra(abonnement) {
+  await abonnement.unsubscribe(); // først, for det virker også uden net. Serveren fjerner selv en efterladt række ved næste besked.
+  await sb.from('push_abonnementer').delete().eq('endpoint', abonnement.endpoint);
+}
+
 const beskedSvar = (tekst) => ($('besked-svar').textContent = tekst); // står lige ved knapperne
 $('beskeder').onclick = async () => {
   const reg = await navigator.serviceWorker.ready;
   const eksisterende = await reg.pushManager.getSubscription();
   if (eksisterende) {
-    await sb.from('push_abonnementer').delete().eq('endpoint', eksisterende.endpoint);
-    await eksisterende.unsubscribe();
+    await slaaBeskederFra(eksisterende);
     beskedSvar('Beskeder er slået fra på denne telefon.');
     return opdaterBeskedKnap();
   }
